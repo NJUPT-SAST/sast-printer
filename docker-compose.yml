@@ -26,6 +26,7 @@ services:
       dockerfile: office_converter/Dockerfile
     image: sast/sast-office-converter:current
     container_name: sast-office-converter
+    init: true
     command:
       - python3
       - server.py
