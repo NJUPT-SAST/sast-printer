@@ -136,7 +136,10 @@ type DuplexEdgeConfig struct {
 
 // BotConfig 飞书 Bot 配置
 type BotConfig struct {
-	Enabled           bool   `yaml:"enabled"`
+	Enabled bool `yaml:"enabled"`
+	// VerificationToken and EncryptKey are retained for config compatibility
+	// with the former Webhook mode. Long connections authenticate with the app
+	// credentials under auth.feishu instead.
 	VerificationToken string `yaml:"verification_token"`
 	EncryptKey        string `yaml:"encrypt_key"`
 	BotName           string `yaml:"bot_name"`
@@ -354,6 +357,14 @@ func validateConfig(cfg *Config) error {
 		}
 		if _, err := parsePositiveDuration(cfg.Auth.Feishu.TokenCacheTTL, "auth.feishu.token_cache_ttl"); err != nil {
 			return err
+		}
+	}
+	if cfg.Bot.Enabled {
+		if strings.TrimSpace(cfg.Auth.Feishu.AppID) == "" {
+			return fmt.Errorf("auth.feishu.app_id is required when bot.enabled=true")
+		}
+		if strings.TrimSpace(cfg.Auth.Feishu.AppSecret) == "" {
+			return fmt.Errorf("auth.feishu.app_secret is required when bot.enabled=true")
 		}
 	}
 	if cfg.Auth.Session.MaxAgeSeconds <= 0 {

@@ -19,16 +19,16 @@ gofmt -w $(find api config cups -name '*.go')
 ## Architecture
 
 ```
-main.go              → load config, init temp dir, setup router, start server
+main.go              → load config, init temp dir, start Bot long connection, setup router, start server
 api/
-  router.go          → Gin routes (public, auth, bot, sane proxy, SPA fallback)
+  router.go          → Gin routes (public, auth, sane proxy, SPA fallback)
   app_config.go      → global config singleton, CUPS client factory, temp dir
   handlers.go        → print job submit, preview, duplex hooks, applyCopiesMode
   auth_handlers.go   → Feishu OAuth (code-login, authorize-url, JSSDK ticket)
   auth_middleware.go → Bearer token validation
   feishu_sdk.go      → Feishu API client (token exchange, user info, maskSensitive)
   feishu_export.go   → Feishu doc/wiki export to PDF, newFeishuClient
-  bot_handlers.go    → event dispatcher entry point (initBotDispatcher, HandleBotEvent)
+  bot_handlers.go    → Feishu long-connection client and event dispatcher
   bot_actions.go     → message/card event processing, handleBotPrint, persistBotJob
   bot_card_adapter.go → thin adapter between api orchestration and api/bot cards
   bot_messaging.go   → sendCard, sendTextMsg, notifyUserCard, disableCardButtons
@@ -75,7 +75,7 @@ proto/
 - **Rate limiter block is 10s, but Retry-After header says 60s** — inconsistent values in `rate_limit_middleware.go`
 - **`config.yaml` contains real credentials** — do not commit to public repos; use `config.example.yaml` as template
 - **`duplex_mode: "manuel"` is tolerated** — normalized to `"manual"` in config validation (common typo fix)
-- **Manual duplex hooks have no auth middleware** — intentionally unauthenticated (card clicks + web hook callbacks)
+- **Manual duplex hooks have no auth middleware** — intentionally unauthenticated (card clicks + HTTP hook callbacks)
 - **Printer detail can include `active_job_warning`** — sourced from Bitable `pending` jobs or unexpired `pending_manual_continue` hooks
 - **Stale Bitable cleanup is time-based** — `pending` / `pending_manual_continue` records older than 12h are marked `completed`
 - **DELETE `/api/jobs/:id` only removes Bitable record** — does not cancel physical CUPS job

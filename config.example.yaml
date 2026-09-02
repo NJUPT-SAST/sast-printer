@@ -143,12 +143,9 @@ printers:
 
 # 飞书 Bot 配置
 bot:
-  # 启用飞书 Bot 事件订阅。需在飞书开放平台配置事件订阅 URL。
+  # 启用飞书 Bot 事件订阅。服务启动后会主动建立飞书长连接。
   enabled: false
-  # 飞书开放平台事件订阅的 Verification Token
-  verification_token: ""
-  # 飞书应用的 Encrypt Key（若在开放平台开启了加密）
-  encrypt_key: ""
+  # 长连接复用 auth.feishu.app_id/app_secret，无需配置 Webhook URL、Verification Token 或 Encrypt Key。
   # 机器人名称，群聊中 @ 此名称触发
   bot_name: "GoPrint"
   # 卡片交互超时时间（Go duration 格式）

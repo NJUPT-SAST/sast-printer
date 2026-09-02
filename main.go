@@ -79,6 +79,10 @@ func main() {
 
 	api.InitJobStatusPoller(cfg)
 
+	if err := api.StartBot(rootCtx); err != nil {
+		log.Fatalf("Failed to start Feishu bot: %v", err)
+	}
+
 	router := api.SetupRouter()
 	addr := net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port))
 	srv := &http.Server{

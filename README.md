@@ -148,9 +148,9 @@ docker exec sast-office-converter sh -lc "fc-list | wc -l"
 - `POST /api/manual-duplex-hooks/:token/extend`：在允许延时窗口内延长手动双面等待时间
 - `POST /api/manual-duplex-hooks/:token/cancel`：取消手动双面并清理暂存文件
 
-### 飞书 Bot 接口
+### 飞书 Bot
 
-- `POST /api/bot/events`：接收飞书事件订阅推送（消息接收、卡片回调、URL 验证）
+Bot 消息、事件和卡片回调通过服务主动建立的飞书长连接接收，不再提供 Webhook 接收接口。
 
 Bot 完整交互流程参见下方「飞书 Bot 使用说明」。
 
@@ -173,19 +173,24 @@ Bot 完整交互流程参见下方「飞书 Bot 使用说明」。
 ### 启用 Bot
 
 1. 在飞书开放平台 → 应用 → 添加「机器人」和「事件订阅」能力
-2. 事件订阅配置：
-   - 请求网址：`https://<你的域名>/api/bot/events`
-   - 订阅事件：`im.message.receive_v1`、`card.action.trigger`
-3. 在 `config.yaml` 中配置：
+2. 在事件订阅设置中选择「长连接」作为订阅方式，并订阅：
+   - `im.message.receive_v1`
+   - `card.action.trigger`
+3. 在 `config.yaml` 的 `auth.feishu` 中配置该应用的 `app_id` 和 `app_secret`，并启用 Bot：
 
 ```yaml
+auth:
+  feishu:
+    app_id: "cli_xxx"
+    app_secret: "你的应用密钥"
+
 bot:
   enabled: true
-  verification_token: "与飞书后台一致"
-  encrypt_key: ""                         # 若开启事件加密则填写
   bot_name: "GoPrint"
   card_timeout: 10m
 ```
+
+服务启动后会主动连接飞书并自动重连；长连接模式不需要公网 Webhook 地址、Verification Token 或 Encrypt Key。
 
 ### 交互流程
 
@@ -202,14 +207,6 @@ Bot 提交打印任务 → 保存记录到多维表格
 ```
 
 手动双面时，第一面打印完成后 Bot 会推送「翻面继续」卡片。
-
-### 事件解密
-
-飞书支持 AES-256-CBC 加密事件推送。配置 `bot.encrypt_key` 后，系统自动解密。解密算法：
-
-- 密钥：`SHA256(encrypt_key)`
-- 模式：AES-256-CBC，IV 为密文前 16 字节
-- 填充：PKCS7
 
 ### 所需权限
 
@@ -487,8 +484,6 @@ office_conversion:
 
 bot:
     enabled: false
-    verification_token: your_verification_token
-    encrypt_key: your_encrypt_key
     bot_name: GoPrint
     card_timeout: 10m
 
@@ -598,8 +593,8 @@ printers:
 飞书 Bot 配置，用于接收用户消息并通过卡片交互设置打印参数。
 
 - `bot.enabled`：是否启用飞书 Bot（默认 `false`）
-- `bot.verification_token`：飞书事件订阅的 Verification Token
-- `bot.encrypt_key`：飞书事件订阅的 Encrypt Key
+- `auth.feishu.app_id`：用于长连接鉴权的飞书应用 ID（Bot 启用时必填）
+- `auth.feishu.app_secret`：用于长连接鉴权的飞书应用密钥（Bot 启用时必填）
 - `bot.bot_name`：Bot 显示名称（默认 `GoPrint`）
 - `bot.card_timeout`：消息卡片超时时间（默认 `10m`）
 
