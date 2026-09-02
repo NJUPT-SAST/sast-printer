@@ -4,8 +4,8 @@ FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG TZ=Asia/Shanghai
-ARG WPS_PKGVER=12.1.2.25838
-ARG WPS_BUILD=648473
+ARG WPS_PKGVER=12.1.2.28080
+ARG WPS_BUILD=765474
 ARG WPS_SECURITY_KEY=7f8faaaa468174dc1c9cd62e5f218a5b
 ARG WPS_DEB_URL=
 
@@ -93,7 +93,7 @@ RUN set -eux; \
     if [ -n "${WPS_DEB_URL}" ]; then \
     wget -q "${WPS_DEB_URL}" -O /tmp/wps.deb; \
     else \
-    BASE_URL="https://wps-linux-personal.wpscdn.cn/wps/download/ep/Linux2023/${WPS_PKGVER##*.}/wps-office_${WPS_PKGVER}.AK.preread.sw_${WPS_BUILD}_amd64.deb"; \
+    BASE_URL="https://wps-linux-personal.wpscdn.cn/wps/download/ep/Linux2023/${WPS_PKGVER##*.}/wps-office_${WPS_PKGVER}.AK.preread.sw.Personal_${WPS_BUILD}_amd64.deb"; \
     URI="${BASE_URL#https://wps-linux-personal.wpscdn.cn}"; \
     TS="$(date +%s)"; \
     SIGN="$(printf '%s' "${WPS_SECURITY_KEY}${URI}${TS}" | md5sum | awk '{print $1}')"; \
