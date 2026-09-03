@@ -32,6 +32,7 @@ RUN apt update && \
     xvfb \
     xserver-xorg-core \
     xserver-xorg-video-dummy \
+    x11-utils \
     x11-xserver-utils \
     dbus \
     dbus-x11 \
