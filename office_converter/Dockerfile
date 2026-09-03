@@ -126,5 +126,8 @@ RUN mkdir -p /root/.config/Kingsoft /usr/local/share/fonts/custom && \
 
 EXPOSE 50061
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["sh", "-c", "xdpyinfo -display \"${DISPLAY}\" >/dev/null 2>&1 || exit 1"]
+
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python3", "server.py", "--listen", "0.0.0.0:50061", "--output-dir", "/tmp/office-output", "--max-workers", "1", "--accepted-formats", "doc,docx,ppt,pptx"]

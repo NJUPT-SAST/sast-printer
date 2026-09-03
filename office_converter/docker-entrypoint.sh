@@ -7,13 +7,62 @@ chmod 700 "${XDG_RUNTIME_DIR}"
 
 mkdir -p /root/.config/Kingsoft
 
-if ! pgrep -f "Xorg ${DISPLAY}" >/dev/null 2>&1; then
-  Xorg "${DISPLAY}" -config /etc/X11/dummy.conf >/tmp/xorg.log 2>&1 &
-fi
+display_ready() {
+  DISPLAY="${DISPLAY}" xdpyinfo >/dev/null 2>&1
+}
 
-if ! pgrep -f "Xorg ${DISPLAY}" >/dev/null 2>&1 && ! pgrep -f "Xvfb ${DISPLAY}" >/dev/null 2>&1; then
+wait_for_display() {
+  local attempts=0
+  while [ "${attempts}" -lt 50 ]; do
+    if display_ready; then
+      return 0
+    fi
+    attempts=$((attempts + 1))
+    sleep 0.2
+  done
+  return 1
+}
+
+start_display() {
+  if display_ready; then
+    return 0
+  fi
+
+  # Docker restarts preserve a container's writable layer. If Xorg/Xvfb died
+  # uncleanly, their lock and socket can survive and prevent the next start.
+  # This /tmp directory is private to the container, so stale display files
+  # can be removed once the display probe confirms no server is usable.
+  local display_number="${DISPLAY#:}"
+  display_number="${display_number%%.*}"
+  case "${display_number}" in
+    ''|*[!0-9]*)
+      echo "invalid DISPLAY value: ${DISPLAY}" >&2
+      return 1
+      ;;
+  esac
+  rm -f "/tmp/.X${display_number}-lock" "/tmp/.X11-unix/X${display_number}"
+
+  Xorg "${DISPLAY}" -config /etc/X11/dummy.conf >/tmp/xorg.log 2>&1 &
+  local xorg_pid=$!
+  if wait_for_display; then
+    return 0
+  fi
+  kill "${xorg_pid}" 2>/dev/null || true
+  wait "${xorg_pid}" 2>/dev/null || true
+
+  rm -f "/tmp/.X${display_number}-lock" "/tmp/.X11-unix/X${display_number}"
   Xvfb "${DISPLAY}" -screen 0 1280x1024x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-fi
+  local xvfb_pid=$!
+  if wait_for_display; then
+    return 0
+  fi
+  kill "${xvfb_pid}" 2>/dev/null || true
+  wait "${xvfb_pid}" 2>/dev/null || true
+  echo "failed to start X11 display ${DISPLAY}" >&2
+  return 1
+}
+
+start_display
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   dbus-launch --sh-syntax > /tmp/dbus.env
