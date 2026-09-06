@@ -193,6 +193,12 @@ func validateFeishuToken(token string, cfg *config.Config) (feishuUserInfo, erro
 	if err != nil || cacheTTL <= 0 {
 		cacheTTL = 2 * time.Minute
 	}
+	// Never cache user info longer than a short interval. OAuth access tokens
+	// typically live for about two hours, while older sessions may not have
+	// persisted an explicit expiry timestamp.
+	if cacheTTL > 5*time.Minute {
+		cacheTTL = 5 * time.Minute
+	}
 
 	user, err := fetchFeishuUserInfo(token, cfg)
 	if err != nil {
