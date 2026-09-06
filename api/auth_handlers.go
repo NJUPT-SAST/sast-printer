@@ -162,7 +162,7 @@ func ExchangeFeishuCode(c *gin.Context) {
 	}
 
 	// Store user info and token in session
-	if err := SetSession(c, user, accessToken); err != nil {
+	if err := SetSessionWithTokens(c, user, accessToken, tokenResp.Data.RefreshToken, tokenResp.Data.ExpiresIn, tokenResp.Data.RefreshExpiresIn); err != nil {
 		log.Printf("[auth][code-login] session failed ip=%s err=%v", c.ClientIP(), err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create session"})
 		return

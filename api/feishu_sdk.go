@@ -94,6 +94,13 @@ func (c *feishuSDKClient) exchangeCode(ctx context.Context, code string) (*larke
 	return resp, nil
 }
 
+func (c *feishuSDKClient) refreshAccessToken(ctx context.Context, refreshToken string) (*larkext.RefreshAuthenAccessTokenResp, error) {
+	refreshToken = strings.TrimSpace(refreshToken); if refreshToken == "" { return nil, fmt.Errorf("refresh token is required") }
+	timeoutCtx, cancel := context.WithTimeout(ctx, c.timeout); defer cancel()
+	req := larkext.NewRefreshAuthenAccessTokenReqBuilder().Body(larkext.NewRefreshAuthenAccessTokenReqBodyBuilder().GrantType(larkext.GrantTypeRefreshCode).RefreshToken(refreshToken).Build()).Build()
+	resp, err := c.client.Ext.Authen.RefreshAuthenAccessToken(timeoutCtx, req); if err != nil { return nil, fmt.Errorf("failed to refresh access token via feishu sdk: %w", err) }; return resp, nil
+}
+
 func (c *feishuSDKClient) getUserInfo(ctx context.Context, token string) (*larkext.AuthenUserInfoResp, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {

@@ -21,6 +21,9 @@ const (
 	sessionName     = "goprint_session"
 	sessionKeyUser  = "user"
 	sessionKeyToken = "token"
+	sessionKeyRefreshToken = "refresh_token"
+	sessionKeyAccessExpires = "access_token_expires_at"
+	sessionKeyRefreshExpires = "refresh_token_expires_at"
 )
 
 var fallbackSessionSecret = randomSessionSecret()
@@ -136,6 +139,9 @@ func SessionAuthRequired() gin.HandlerFunc {
 			tokenStr = strings.TrimSpace(rawTokenStr)
 		}
 		if tokenStr != "" {
+			if exp, ok := session.Get(sessionKeyAccessExpires).(int64); ok && exp > 0 && time.Now().Unix() >= exp {
+				if refreshed, err := refreshSessionToken(c, cfg, session); err == nil { tokenStr = refreshed } else { session.Clear(); session.Save(); c.JSON(http.StatusUnauthorized, gin.H{"error":"session expired"}); c.Abort(); return }
+			}
 			// Validate token freshness
 			if validatedUser, err := validateFeishuToken(tokenStr, cfg); err == nil {
 				// Update session with fresh user data
@@ -163,10 +169,15 @@ func SessionAuthRequired() gin.HandlerFunc {
 }
 
 // SetSession stores user info in session after successful OAuth login
-func SetSession(c *gin.Context, user feishuUserInfo, token string) error {
+func SetSession(c *gin.Context, user feishuUserInfo, token string) error { return SetSessionWithTokens(c, user, token, "", 0, 0) }
+
+func SetSessionWithTokens(c *gin.Context, user feishuUserInfo, token, refresh string, accessExpiresIn, refreshExpiresIn int64) error {
 	session := sessions.Default(c)
 	session.Set(sessionKeyUser, user)
 	session.Set(sessionKeyToken, token)
+	if refresh != "" { session.Set(sessionKeyRefreshToken, refresh) }
+	if accessExpiresIn > 0 { session.Set(sessionKeyAccessExpires, time.Now().Add(time.Duration(accessExpiresIn)*time.Second).Unix()) }
+	if refreshExpiresIn > 0 { session.Set(sessionKeyRefreshExpires, time.Now().Add(time.Duration(refreshExpiresIn)*time.Second).Unix()) }
 
 	if err := session.Save(); err != nil {
 		log.Printf("[auth][session] save failed ip=%s err=%v", c.ClientIP(), err)
@@ -175,6 +186,17 @@ func SetSession(c *gin.Context, user feishuUserInfo, token string) error {
 
 	log.Printf("[auth][session] created ip=%s open_id=%s", c.ClientIP(), maskSensitive(user.OpenID))
 	return nil
+}
+
+func refreshSessionToken(c *gin.Context, cfg *config.Config, session sessions.Session) (string, error) {
+	raw, _ := session.Get(sessionKeyRefreshToken).(string); raw = strings.TrimSpace(raw)
+	if raw == "" { return "", fmt.Errorf("refresh token unavailable") }
+	if exp, ok := session.Get(sessionKeyRefreshExpires).(int64); ok && exp > 0 && time.Now().Unix() >= exp { return "", fmt.Errorf("refresh token expired") }
+	sdk, err := newFeishuSDKClient(cfg); if err != nil { return "", err }
+	resp, err := sdk.refreshAccessToken(c.Request.Context(), raw); if err != nil || resp == nil || !resp.Success() || resp.Data == nil || strings.TrimSpace(resp.Data.AccessToken)=="" { if err==nil { err=fmt.Errorf("feishu refresh rejected") }; return "", err }
+	session.Set(sessionKeyToken, resp.Data.AccessToken); session.Set(sessionKeyRefreshToken, resp.Data.RefreshToken)
+	session.Set(sessionKeyAccessExpires, time.Now().Add(time.Duration(resp.Data.ExpiresIn)*time.Second).Unix()); session.Set(sessionKeyRefreshExpires, time.Now().Add(time.Duration(resp.Data.RefreshExpiresIn)*time.Second).Unix()); session.Save()
+	return resp.Data.AccessToken, nil
 }
 
 // ClearSession destroys the current session
