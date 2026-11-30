@@ -79,6 +79,7 @@ func main() {
 	}
 
 	api.InitJobStatusPoller(cfg)
+	api.InitJobRetention(rootCtx, cfg)
 
 	if err := api.StartBot(rootCtx); err != nil {
 		log.Fatalf("Failed to start Feishu bot: %v", err)
