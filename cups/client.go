@@ -1,16 +1,31 @@
 package cups
 
 import (
+	"crypto/tls"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	ipp "github.com/phin1x/go-ipp"
 )
+
+// Share the transport across all print and polling requests.
+var ippHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		MaxConnsPerHost:     8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+		// Preserve the default go-ipp TLS behavior for existing IPPS queues.
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	},
+	Timeout: 2 * time.Minute,
+}
 
 // CupsClient CUPS客户端
 type CupsClient struct {
@@ -35,7 +50,8 @@ func NewCupsClient(host string, port int, username string, useTLS bool) *CupsCli
 }
 
 func (c *CupsClient) newIPPClient() *ipp.CUPSClient {
-	return ipp.NewCUPSClient(c.Host, c.Port, c.Username, "", c.UseTLS)
+	adapter := ipp.NewHttpAdapter(c.Host, c.Port, c.Username, "", c.UseTLS, ipp.WithHttpClient(ippHTTPClient))
+	return ipp.NewCUPSClientWithAdapter(c.Username, adapter)
 }
 
 // Connect 连接到CUPS服务
