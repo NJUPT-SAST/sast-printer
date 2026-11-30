@@ -704,6 +704,14 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		log.Printf("[bot] cardID is empty, skip disableButtons session=%s", sessionID)
 	}
 
+	printCtx := context.Background()
+	releasePreparation, err := acquireQueue(printCtx, printPreparationQueue)
+	if err != nil {
+		_ = sendSessionText(printCtx, cfg, session, "打印准备队列繁忙，请稍后重试")
+		return
+	}
+	defer releasePreparation()
+
 	// Page selection
 	pageCleanup := func() {}
 	if pagesStr != "" {
@@ -784,7 +792,8 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		}
 		defer cleanupDup()
 
-		jobID, err := cupsClient.SubmitJob(printerName, firstPassPath, cups.PrintOptions{Copies: 1})
+		releasePreparation()
+		jobID, err := submitToPrinter(printCtx, cupsClient, printerName, firstPassPath, cups.PrintOptions{Copies: 1})
 		if err != nil {
 			log.Printf("[bot] submit first pass: %v", err)
 			_ = sendSessionText(context.Background(), cfg, session, "手动双面提交失败")
@@ -848,7 +857,8 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		}
 	}
 
-	jobID, err := cupsClient.SubmitJob(printerName, printPath, printOpts)
+	releasePreparation()
+	jobID, err := submitToPrinter(printCtx, cupsClient, printerName, printPath, printOpts)
 	if err != nil {
 		log.Printf("[bot] submit job: %v", err)
 		_ = sendSessionText(context.Background(), cfg, session, fmt.Sprintf("打印提交失败：%v", err))
@@ -941,7 +951,9 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 		return
 	}
 
-	jobID, err := cupsClient.SubmitJob(printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: 1})
+	submitCtx, cancel := context.WithDeadline(context.Background(), pending.ExpiresAt)
+	defer cancel()
+	jobID, err := submitToPrinter(submitCtx, cupsClient, printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: 1})
 	if err != nil {
 		log.Printf("[bot] duplex continue submit failed: %v", err)
 		releaseManualDuplexPending(token)

@@ -789,6 +789,11 @@ paths:
       responses:
         '200':
           description: 导出并预览成功，返回 PDF 二进制流
+          headers:
+            X-GoPrint-Preview-ID:
+              description: 可选的短期预览凭证，绑定当前用户与文档 URL。
+              schema:
+                type: string
           content:
             application/pdf:
               schema:
@@ -1523,6 +1528,9 @@ components:
           description: |
             飞书文档或知识库页面的完整 URL（同预览接口）。
           example: "https://sast.feishu.cn/wiki/wikcnXXXXXXXXXXXX"
+        preview_id:
+          type: string
+          description: 可选的预览凭证，缺失或失效时重新导出同一文档。
         printer_id:
           type: string
           description: 目标打印机 ID

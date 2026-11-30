@@ -25,7 +25,8 @@ import (
 
 const (
 	feishuExportPollInterval = 2 * time.Second
-	feishuExportMaxPolls     = 60 // max ~2 minutes
+	feishuExportMaxPolls     = 60
+	feishuExportTimeout      = 110 * time.Second // includes queueing, within the browser preview deadline
 )
 
 type feishuDocInfo struct {
@@ -331,13 +332,19 @@ func downloadExportedFile(ctx context.Context, cfg *config.Config, client *lark.
 }
 
 func exportFeishuDocToPDF(ctx context.Context, cfg *config.Config, client *lark.Client, access *feishuExportAccess, rawURL string) (pdfPath string, filename string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, feishuExportMaxPolls*feishuExportPollInterval)
+	ctx, cancel := context.WithTimeout(ctx, feishuExportTimeout)
 	defer cancel()
 
 	docType, token, err := parseFeishuURL(rawURL)
 	if err != nil {
 		return "", "", err
 	}
+
+	release, err := acquireQueue(ctx, feishuExportQueue)
+	if err != nil {
+		return "", "", fmt.Errorf("wait for Feishu export: %w", err)
+	}
+	defer release()
 
 	doc := &feishuDocInfo{Token: token, Type: docType}
 
@@ -399,21 +406,6 @@ func PreviewFeishuDocument(c *gin.Context) {
 		return
 	}
 
-	queueStarted := time.Now()
-	log.Printf("[feishu-preview] waiting preview queue url=%s", req.URL)
-	releasePreview, err := acquirePreviewQueue(c.Request.Context())
-	if err != nil {
-		log.Printf("[feishu-preview] preview queue unavailable url=%s err=%v", req.URL, err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error":      "preview queue is busy or request cancelled",
-			"error_code": "preview_queue_unavailable",
-			"details":    err.Error(),
-		})
-		return
-	}
-	log.Printf("[feishu-preview] preview queue acquired url=%s wait=%s", req.URL, time.Since(queueStarted).Round(time.Millisecond))
-	defer releasePreview()
-
 	client, err := newFeishuUserExportClient(cfg)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -442,9 +434,14 @@ func PreviewFeishuDocument(c *gin.Context) {
 		previewName = sanitizeFilename(filename) + ".pdf"
 	}
 
+	if user, ok := currentAuthUser(c); ok {
+		if id := feishuPreviews.retain(user.OpenID, req.URL, pdfPath, filename); id != "" {
+			c.Header(feishuPreviewHeader, id)
+		}
+	}
+	c.Header("Cache-Control", "private, no-store")
 	c.Header("Content-Type", "application/pdf")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", previewName))
-	releasePreview()
 	c.File(pdfPath)
 }
 
@@ -458,6 +455,7 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 
 	var reqBody struct {
 		URL       string `json:"url"`
+		PreviewID string `json:"preview_id"`
 		PrinterID string `json:"printer_id"`
 		Copies    int    `json:"copies"`
 		Duplex    bool   `json:"duplex"`
@@ -527,35 +525,36 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		return
 	}
 
-	queueStarted := time.Now()
-	log.Printf("[feishu-print] waiting submit queue printer=%s url=%s", printerID, reqBody.URL)
-	if err := acquirePrintSubmitQueue(c.Request.Context()); err != nil {
-		log.Printf("[feishu-print] submit queue unavailable printer=%s url=%s err=%v", printerID, reqBody.URL, err)
+	user, _ := currentAuthUser(c)
+	pdfPath, docFilename := feishuPreviews.acquire(user.OpenID, reqBody.URL, reqBody.PreviewID)
+	if pdfPath == "" {
+		client, err := newFeishuUserExportClient(cfg)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		pdfPath, docFilename, err = exportFeishuDocToPDF(c.Request.Context(), cfg, client, userFeishuExportAccess(c, cfg, userToken), reqBody.URL)
+		if err != nil {
+			log.Printf("[feishu-export] print export failed url=%s err=%v", reqBody.URL, err)
+			writeFeishuExportError(c, err)
+			return
+		}
+	}
+
+	defer os.Remove(pdfPath)
+
+	printSourcePath := pdfPath
+	releasePreparation, err := acquireQueue(c.Request.Context(), printPreparationQueue)
+	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error":      "print queue is busy or request cancelled",
+			"error":      "print preparation queue is busy or request cancelled",
 			"error_code": "print_queue_unavailable",
 			"details":    err.Error(),
 		})
 		return
 	}
-	log.Printf("[feishu-print] submit queue acquired printer=%s wait=%s", printerID, time.Since(queueStarted).Round(time.Millisecond))
-	defer releasePrintSubmitQueue()
+	defer releasePreparation()
 
-	client, err := newFeishuUserExportClient(cfg)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	pdfPath, docFilename, err := exportFeishuDocToPDF(c.Request.Context(), cfg, client, userFeishuExportAccess(c, cfg, userToken), reqBody.URL)
-	if err != nil {
-		log.Printf("[feishu-export] print export failed url=%s err=%v", reqBody.URL, err)
-		writeFeishuExportError(c, err)
-		return
-	}
-	defer os.Remove(pdfPath)
-
-	printSourcePath := pdfPath
 	if _, err := enforcePDFPageLimit(cfg, printSourcePath); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":      "pdf page count exceeds configured limit or cannot be read",
@@ -687,7 +686,8 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 			return
 		}
 
-		initialJobID, err := cupsClient.SubmitJob(printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
+		releasePreparation()
+		initialJobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
 		if err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"error":      "failed to submit first pass for manual duplex",
@@ -789,7 +789,8 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		}
 	}
 
-	jobID, err := cupsClient.SubmitJob(printerName, finalPrintPath, printOpts)
+	releasePreparation()
+	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, finalPrintPath, printOpts)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "failed to submit print job",

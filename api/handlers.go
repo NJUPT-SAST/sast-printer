@@ -573,20 +573,6 @@ func SubmitPrintJob(c *gin.Context) {
 		return
 	}
 
-	queueStarted := time.Now()
-	log.Printf("[print] waiting submit queue printer=%s filename=%q size=%d", printerID, file.Filename, file.Size)
-	if err := acquirePrintSubmitQueue(c.Request.Context()); err != nil {
-		log.Printf("[print] submit queue unavailable printer=%s filename=%q err=%v", printerID, file.Filename, err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error":      "print queue is busy or request cancelled",
-			"error_code": "print_queue_unavailable",
-			"details":    err.Error(),
-		})
-		return
-	}
-	log.Printf("[print] submit queue acquired printer=%s filename=%q wait=%s", printerID, file.Filename, time.Since(queueStarted).Round(time.Millisecond))
-	defer releasePrintSubmitQueue()
-
 	tempPath, cleanupUploaded, sourceHash, err := prepareUploadedSource(c, cfg, file, "goprint")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -611,6 +597,17 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 		printSourcePath = convertedPath
 	}
+
+	releasePreparation, err := acquireQueue(c.Request.Context(), printPreparationQueue)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":      "print preparation queue is busy or request cancelled",
+			"error_code": "print_queue_unavailable",
+			"details":    err.Error(),
+		})
+		return
+	}
+	defer releasePreparation()
 
 	if _, err := enforcePDFPageLimit(cfg, printSourcePath); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -749,7 +746,8 @@ func SubmitPrintJob(c *gin.Context) {
 			return
 		}
 
-		initialJobID, err := cupsClient.SubmitJob(printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
+		releasePreparation()
+		initialJobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
 		if err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"error":      "failed to submit first pass for manual duplex",
@@ -850,7 +848,8 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 	}
 
-	jobID, err := cupsClient.SubmitJob(printerName, finalPrintPath, printOpts)
+	releasePreparation()
+	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, finalPrintPath, printOpts)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "failed to submit print job",
@@ -1005,7 +1004,9 @@ func ContinueManualDuplexPrint(c *gin.Context) {
 		return
 	}
 
-	jobID, err := cupsClient.SubmitJob(printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: pending.Copies})
+	submitCtx, cancel := context.WithDeadline(c.Request.Context(), pending.ExpiresAt)
+	defer cancel()
+	jobID, err := submitToPrinter(submitCtx, cupsClient, printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: pending.Copies})
 	if err != nil {
 		releaseManualDuplexPending(token)
 		c.JSON(http.StatusServiceUnavailable, gin.H{

@@ -539,6 +539,7 @@ printers:
 
 - `server.host`：监听地址（默认 `0.0.0.0`）
 - `server.port`：监听端口（默认 `5001`）
+- `server.rate_limit_qps`：每个客户端 IP 每秒请求上限（默认 `20`）
 
 ### Auth
 
@@ -558,7 +559,7 @@ printers:
 ### Printing
 
 - `printing.ipp_username`：IPP 请求用户名（默认 `goprint`）
-- `printing.queue_wait_timeout`：打印/预览请求等待全局提交队列的最长时间（默认 `60s`）
+- `printing.queue_wait_timeout`：打印或预览请求等待单个处理队列的最长时间（默认 `60s`）
 - `printing.max_upload_bytes`：上传/导出文件大小限制，单位字节（默认 `52428800`，即 50 MiB）
 - `printing.max_copies`：允许的最大打印份数（默认 `100`）
 - `printing.max_pdf_pages`：允许处理的最大 PDF 页数（默认 `500`）

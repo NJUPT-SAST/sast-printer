@@ -11,8 +11,14 @@ const DefaultWaitTimeout = 60 * time.Second
 type Queue chan struct{}
 
 func New() Queue {
-	q := make(Queue, 1)
-	q <- struct{}{}
+	return NewLimited(1)
+}
+
+func NewLimited(limit int) Queue {
+	q := make(Queue, limit)
+	for range limit {
+		q <- struct{}{}
+	}
 	return q
 }
 
@@ -26,7 +32,7 @@ func (q Queue) Acquire(ctx context.Context, timeout time.Duration) error {
 	select {
 	case <-waitCtx.Done():
 		if waitCtx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("print submit queue wait timeout after %s", timeout)
+			return fmt.Errorf("queue wait timeout after %s", timeout)
 		}
 		return waitCtx.Err()
 	case <-q:

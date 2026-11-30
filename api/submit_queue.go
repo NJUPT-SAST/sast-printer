@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"net"
+	"strconv"
+
+	"goprint/cups"
 	"strings"
 	"sync"
 	"time"
@@ -9,8 +13,10 @@ import (
 	"goprint/api/submitqueue"
 )
 
-var printQueue = submitqueue.New()
+var printPreparationQueue = submitqueue.NewLimited(2)
+var feishuExportQueue = submitqueue.NewLimited(2)
 var previewQueue = submitqueue.New()
+var printerSubmitQueues sync.Map
 
 func printQueueWaitTimeout() time.Duration {
 	cfg := getConfig()
@@ -24,17 +30,29 @@ func printQueueWaitTimeout() time.Duration {
 	return timeout
 }
 
-func acquirePrintSubmitQueue(ctx context.Context) error {
-	return printQueue.Acquire(ctx, printQueueWaitTimeout())
-}
-
-func releasePrintSubmitQueue() {
-	printQueue.Release()
+func acquireQueue(ctx context.Context, queue submitqueue.Queue) (func(), error) {
+	if err := queue.Acquire(ctx, printQueueWaitTimeout()); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(queue.Release), nil
 }
 
 func acquirePreviewQueue(ctx context.Context) (func(), error) {
-	if err := previewQueue.Acquire(ctx, printQueueWaitTimeout()); err != nil {
-		return nil, err
+	return acquireQueue(ctx, previewQueue)
+}
+
+func submitToPrinter(ctx context.Context, client *cups.CupsClient, printer string, path string, opts cups.PrintOptions) (string, error) {
+	key := net.JoinHostPort(strings.ToLower(client.Host), strconv.Itoa(client.Port)) + "/" + strings.ToLower(printer)
+	queue, ok := printerSubmitQueues.Load(key)
+	if !ok {
+		queue, _ = printerSubmitQueues.LoadOrStore(key, submitqueue.New())
 	}
-	return sync.OnceFunc(previewQueue.Release), nil
+	release, err := acquireQueue(ctx, queue.(submitqueue.Queue))
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	// Once submission starts, retain the CUPS response even if the browser disconnects.
+	return client.SubmitJob(printer, path, opts)
 }

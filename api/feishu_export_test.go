@@ -66,6 +66,7 @@ func TestFeishuPreviewRefreshesRejectedToken(t *testing.T) {
 			cfg.Auth.Feishu.TokenURL = "https://oauth.test/token"
 			cfg.Printing.TempDir = t.TempDir()
 			cfg.Printing.MaxUploadBytes = 1 << 20
+			cfg.Printing.MaxCopies = 10
 			oldCfg := getConfig()
 			SetConfig(cfg)
 			t.Cleanup(func() { SetConfig(oldCfg) })
@@ -157,6 +158,7 @@ func TestFeishuPreviewRefreshesRejectedToken(t *testing.T) {
 				c.Status(http.StatusNoContent)
 			})
 			router.POST("/api/jobs/preview/feishu", SessionAuthRequired(), PreviewFeishuDocument)
+			router.POST("/api/jobs/feishu", SessionAuthRequired(), SubmitFeishuPrintJob)
 			login := httptest.NewRecorder()
 			router.ServeHTTP(login, httptest.NewRequest(http.MethodPost, "/login", nil))
 			link := "https://example.feishu.cn/docx/test"
@@ -176,6 +178,23 @@ func TestFeishuPreviewRefreshesRejectedToken(t *testing.T) {
 				if acceptedCreates != 1 || attempts[tc.rejectedStep] != 2 || !bytes.Equal(response.Body.Bytes(), pdf) ||
 					len(response.Result().Cookies()) != 1 {
 					t.Fatalf("did not resume original export with fresh session: creates=%d attempts=%v", acceptedCreates, attempts)
+				}
+			}
+			if tc.name == "create" {
+				id := response.Header().Get(feishuPreviewHeader)
+				if id == "" {
+					t.Fatal("preview response did not include its ID")
+				}
+				cacheFeishuTokenForTest(newToken, user)
+				defer clearFeishuTokenCacheForTest(newToken)
+				print := httptest.NewRequest(http.MethodPost, "/api/jobs/feishu",
+					strings.NewReader(`{"url":"`+link+`","preview_id":"`+id+`","printer_id":"missing-test-printer"}`))
+				print.AddCookie(response.Result().Cookies()[0])
+				result := httptest.NewRecorder()
+				router.ServeHTTP(result, print)
+				// Reaching printer validation proves that the retained PDF passed the print path.
+				if result.Code != http.StatusNotFound || acceptedCreates != 1 || attempts["download"] != 1 {
+					t.Fatalf("print did not reuse preview: status=%d calls=%v body=%s", result.Code, attempts, result.Body)
 				}
 			}
 			if tc.wantStatus == 503 && len(response.Result().Cookies()) != 0 {
