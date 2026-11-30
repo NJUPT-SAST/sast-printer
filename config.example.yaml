@@ -6,6 +6,8 @@ server:
   host: 0.0.0.0
   # API listen port
   port: 5001
+  # Maximum requests per second from each client IP.
+  rate_limit_qps: 20
 
 auth:
   # Enable authentication for all API endpoints except /health.

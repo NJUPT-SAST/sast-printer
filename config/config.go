@@ -26,10 +26,13 @@ type Config struct {
 	FileTypeDefaults map[string]FileTypeDefault `yaml:"file_type_defaults"`
 }
 
+const DefaultRateLimitQPS = 20
+
 // ServerConfig 服务器配置
 type ServerConfig struct {
-	Port int    `yaml:"port"`
-	Host string `yaml:"host"`
+	Port         int    `yaml:"port"`
+	Host         string `yaml:"host"`
+	RateLimitQPS int    `yaml:"rate_limit_qps"`
 }
 
 // AuthConfig 鉴权配置
@@ -189,6 +192,9 @@ func applyDefaults(cfg *Config) {
 	if cfg.Server.Port == 0 {
 		cfg.Server.Port = 5001
 	}
+	if cfg.Server.RateLimitQPS == 0 {
+		cfg.Server.RateLimitQPS = DefaultRateLimitQPS
+	}
 	if cfg.Printing.IPPUsername == "" {
 		cfg.Printing.IPPUsername = "goprint"
 	}
@@ -311,6 +317,9 @@ func applyDefaults(cfg *Config) {
 }
 
 func validateConfig(cfg *Config) error {
+	if cfg.Server.RateLimitQPS < 1 {
+		return fmt.Errorf("server.rate_limit_qps must be positive")
+	}
 	if _, err := parsePositiveDuration(cfg.Printing.QueueWaitTimeout, "printing.queue_wait_timeout"); err != nil {
 		return err
 	}
