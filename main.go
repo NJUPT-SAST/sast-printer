@@ -72,7 +72,9 @@ func main() {
 		log.Printf("Warning: failed to initialize temp directory: %v", err)
 	}
 	api.InitOfficeCacheCleaner(cfg)
-	api.InitManualDuplexCleaner(rootCtx)
+	if err := api.InitManualDuplexCleaner(rootCtx); err != nil {
+		log.Fatalf("Failed to initialize manual duplex state: %v", err)
+	}
 
 	if _, err := maybeStartOfficeConverter(rootCtx, cfg); err != nil {
 		log.Fatalf("Failed to start office converter service: %v", err)

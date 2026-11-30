@@ -221,7 +221,24 @@ func deleteManualDuplexPending(token string) {
 	}
 }
 
-func InitManualDuplexCleaner(ctx context.Context) {
+func InitManualDuplexCleaner(ctx context.Context) error {
+	dir := manualDuplexStateDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return err
+	}
+	err = probe.Close()
+	removeErr := os.Remove(probe.Name())
+	if err != nil {
+		return err
+	}
+	if removeErr != nil {
+		return removeErr
+	}
+
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
@@ -234,6 +251,7 @@ func InitManualDuplexCleaner(ctx context.Context) {
 			}
 		}
 	}()
+	return nil
 }
 
 func cleanupManualDuplexPending(now time.Time) {
