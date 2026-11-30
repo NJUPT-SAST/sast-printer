@@ -59,6 +59,8 @@ jobs:
           set -euo pipefail
           docker load -i "$TAR_FILE_NAME"
           cat > "$RUNNER_TEMP/goprint.yml" <<'CONFIG'
+          sane_api:
+            auth_enabled: false
           printers:
             - id: smoke
               uri: ipp://localhost:631/printers/smoke
