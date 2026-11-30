@@ -222,6 +222,12 @@ func validateFeishuToken(token string, cfg *config.Config) (feishuUserInfo, erro
 	return user, nil
 }
 
+func invalidateFeishuToken(token string) {
+	feishuTokenCache.Lock()
+	defer feishuTokenCache.Unlock()
+	delete(feishuTokenCache.items, token)
+}
+
 func fetchFeishuUserInfo(token string, cfg *config.Config) (feishuUserInfo, error) {
 	endpoint := strings.TrimSpace(cfg.Auth.Feishu.UserInfoURL)
 	if endpoint == "" {
@@ -232,7 +238,7 @@ func fetchFeishuUserInfo(token string, cfg *config.Config) (feishuUserInfo, erro
 	if err != nil {
 		return feishuUserInfo{}, err
 	}
-	if status == http.StatusUnauthorized || resp.Code == 99991663 || resp.Code == 99991664 {
+	if feishuUserTokenRejected(status, resp.Code, resp.Msg) || resp.Code == 99991663 || resp.Code == 99991664 {
 		return feishuUserInfo{}, errSessionExpired
 	}
 	if status/100 != 2 || resp.Code != 0 || resp.Data.OpenID == "" {

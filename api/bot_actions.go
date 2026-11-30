@@ -105,7 +105,7 @@ func processMessageEvent(cfg *config.Config, event *larkim.P2MessageReceiveV1) {
 			_ = sendBotText(context.Background(), cfg, chatID, chatType, requesterOpenID, "内部错误", messageID)
 			return
 		}
-		pdfPath, docFilename, exportErr := exportFeishuDocToPDF(context.Background(), cfg, client, "", raw)
+		pdfPath, docFilename, exportErr := exportFeishuDocToPDF(context.Background(), cfg, client, &feishuExportAccess{}, raw)
 		if exportErr != nil {
 			_ = sendBotText(context.Background(), cfg, chatID, chatType, requesterOpenID, fmt.Sprintf("导出失败：%v", exportErr), messageID)
 			return

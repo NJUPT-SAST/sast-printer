@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -37,44 +38,40 @@ type feishuExportRequest struct {
 	URL string `json:"url"`
 }
 
-var feishuErrCodeRE = regexp.MustCompile(`code=(\d+)\b`)
-
-// feishuExportHTTPStatus extracts a Feishu API error code from err and maps it
-// to an HTTP status code. When the upstream returns a 4xx-class error, we
-// forward a corresponding 4xx status to the caller.
 func feishuExportHTTPStatus(err error) int {
-	if err == nil {
+	if errors.Is(err, errSessionExpired) {
+		return http.StatusUnauthorized
+	}
+	var upstream *feishuExportAPIError
+	if !errors.As(err, &upstream) {
 		return http.StatusServiceUnavailable
 	}
 
-	m := feishuErrCodeRE.FindStringSubmatch(err.Error())
-	if m == nil {
-		return http.StatusServiceUnavailable
-	}
-
-	switch m[1] {
-	case "131005": // wiki node not found
+	switch upstream.code {
+	case 131005: // wiki node not found
 		return http.StatusNotFound
-	case "1069906": // document deleted
+	case 1069906: // document deleted
 		return http.StatusGone
-	case "1069902", "131006": // permission denied (drive / wiki)
+	case 1069902, 131006: // document permission denied
 		return http.StatusForbidden
-	case "1069904", "1069905": // invalid parameter / invalid token
+	case 1069904, 1069905: // invalid export parameter or document token
 		return http.StatusBadRequest
-	case "1069901", "1069903": // internal error / export task failed
+	case 1069901, 1069903: // internal error or export task failed
 		return http.StatusInternalServerError
-	default:
-		return http.StatusServiceUnavailable
 	}
+	if upstream.status == http.StatusForbidden {
+		return http.StatusForbidden
+	}
+	return http.StatusServiceUnavailable
 }
 
-func newFeishuClient(cfg *config.Config) (*lark.Client, error) {
+func newFeishuClient(cfg *config.Config, options ...lark.ClientOptionFunc) (*lark.Client, error) {
 	appID := strings.TrimSpace(cfg.Auth.Feishu.AppID)
 	appSecret := strings.TrimSpace(cfg.Auth.Feishu.AppSecret)
 	if appID == "" || appSecret == "" {
 		return nil, fmt.Errorf("feishu app_id/app_secret not configured")
 	}
-	return lark.NewClient(appID, appSecret), nil
+	return lark.NewClient(appID, appSecret, options...), nil
 }
 
 func extractUserAccessToken(c *gin.Context) string {
@@ -111,17 +108,20 @@ func parseFeishuURL(rawURL string) (docType string, token string, err error) {
 	return "", "", fmt.Errorf("unsupported feishu url: %s", rawURL)
 }
 
-func resolveWikiNode(ctx context.Context, client *lark.Client, userAccessToken string, nodeToken string) (*feishuDocInfo, error) {
+func resolveWikiNode(ctx context.Context, client *lark.Client, access *feishuExportAccess, nodeToken string) (*feishuDocInfo, error) {
 	req := wikiv2.NewGetNodeSpaceReqBuilder().
 		Token(nodeToken).
 		Build()
 
-	resp, err := client.Wiki.V2.Space.GetNode(ctx, req, larkcore.WithUserAccessToken(userAccessToken))
+	resp, err := callFeishuExport(access, func(opts ...larkcore.RequestOptionFunc) (*wikiv2.GetNodeSpaceResp, error) {
+		resp, err := client.Wiki.V2.Space.GetNode(ctx, req, opts...)
+		if resp == nil {
+			return nil, fmt.Errorf("get wiki node: %w", err)
+		}
+		return resp, feishuExportResponseError("get wiki node", resp.ApiResp, resp.CodeError, err)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("wiki get_node call failed: %w", err)
-	}
-	if !resp.Success() {
-		return nil, fmt.Errorf("wiki get_node error: code=%d msg=%s", resp.Code, resp.Msg)
+		return nil, err
 	}
 	if resp.Data == nil || resp.Data.Node == nil {
 		return nil, fmt.Errorf("wiki get_node returned empty data")
@@ -149,7 +149,7 @@ func resolveWikiNode(ctx context.Context, client *lark.Client, userAccessToken s
 	if node.NodeType != nil && *node.NodeType == "shortcut" {
 		if node.OriginNodeToken != nil {
 			log.Printf("[feishu-export] following wiki shortcut %s -> %s", nodeToken, *node.OriginNodeToken)
-			return resolveWikiNode(ctx, client, userAccessToken, *node.OriginNodeToken)
+			return resolveWikiNode(ctx, client, access, *node.OriginNodeToken)
 		}
 	}
 
@@ -163,7 +163,7 @@ func resolveWikiNode(ctx context.Context, client *lark.Client, userAccessToken s
 	}, nil
 }
 
-func createExportTask(ctx context.Context, client *lark.Client, userAccessToken string, doc *feishuDocInfo) (string, error) {
+func createExportTask(ctx context.Context, client *lark.Client, access *feishuExportAccess, doc *feishuDocInfo) (string, error) {
 	task := drivev1.NewExportTaskBuilder().
 		FileExtension("pdf").
 		Token(doc.Token).
@@ -174,16 +174,15 @@ func createExportTask(ctx context.Context, client *lark.Client, userAccessToken 
 		ExportTask(task).
 		Build()
 
-	var opts []larkcore.RequestOptionFunc
-	if userAccessToken != "" {
-		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken))
-	}
-	resp, err := client.Drive.V1.ExportTask.Create(ctx, req, opts...)
+	resp, err := callFeishuExport(access, func(opts ...larkcore.RequestOptionFunc) (*drivev1.CreateExportTaskResp, error) {
+		resp, err := client.Drive.V1.ExportTask.Create(ctx, req, opts...)
+		if resp == nil {
+			return nil, fmt.Errorf("create export task: %w", err)
+		}
+		return resp, feishuExportResponseError("create export task", resp.ApiResp, resp.CodeError, err)
+	})
 	if err != nil {
-		return "", fmt.Errorf("export task create call failed: %w", err)
-	}
-	if !resp.Success() {
-		return "", fmt.Errorf("export task create error: code=%d msg=%s", resp.Code, resp.Msg)
+		return "", err
 	}
 	if resp.Data == nil || resp.Data.Ticket == nil {
 		return "", fmt.Errorf("export task create returned empty ticket")
@@ -194,37 +193,36 @@ func createExportTask(ctx context.Context, client *lark.Client, userAccessToken 
 	return ticket, nil
 }
 
-func pollExportTask(ctx context.Context, client *lark.Client, userAccessToken string, ticket string, token string) (string, error) {
+func pollExportTask(ctx context.Context, client *lark.Client, access *feishuExportAccess, ticket string, token string) (string, error) {
+	consecutiveFailures := 0
 	for i := 0; i < feishuExportMaxPolls; i++ {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(feishuExportPollInterval):
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(feishuExportPollInterval):
+			}
 		}
 
-		req := drivev1.NewGetExportTaskReqBuilder().
-			Ticket(ticket).
-			Token(token).
-			Build()
-
-		var opts []larkcore.RequestOptionFunc
-		if userAccessToken != "" {
-			opts = append(opts, larkcore.WithUserAccessToken(userAccessToken))
-		}
-		resp, err := client.Drive.V1.ExportTask.Get(ctx, req, opts...)
+		req := drivev1.NewGetExportTaskReqBuilder().Ticket(ticket).Token(token).Build()
+		resp, err := callFeishuExport(access, func(opts ...larkcore.RequestOptionFunc) (*drivev1.GetExportTaskResp, error) {
+			resp, err := client.Drive.V1.ExportTask.Get(ctx, req, opts...)
+			if resp == nil {
+				return nil, fmt.Errorf("poll export task: %w", err)
+			}
+			return resp, feishuExportResponseError("poll export task", resp.ApiResp, resp.CodeError, err)
+		})
 		if err != nil {
-			log.Printf("[feishu-export] poll %d/%d ticket=%s call failed: %v", i+1, feishuExportMaxPolls, ticket, err)
-			continue
+			var upstream *feishuExportAPIError
+			consecutiveFailures++
+			if errors.As(err, &upstream) && (upstream.status >= 500 || upstream.status == http.StatusTooManyRequests) && consecutiveFailures < 3 {
+				continue
+			}
+			return "", err
 		}
-
-		if !resp.Success() {
-			log.Printf("[feishu-export] poll %d/%d ticket=%s api error code=%d msg=%s", i+1, feishuExportMaxPolls, ticket, resp.Code, resp.Msg)
-			continue
-		}
-
+		consecutiveFailures = 0
 		if resp.Data == nil || resp.Data.Result == nil {
-			log.Printf("[feishu-export] poll %d/%d ticket=%s empty data (Data=%v)", i+1, feishuExportMaxPolls, ticket, resp.Data != nil)
-			continue
+			return "", fmt.Errorf("poll export task returned empty result")
 		}
 
 		result := resp.Data.Result
@@ -287,21 +285,20 @@ func intPtr(n *int) string {
 	return fmt.Sprintf("%d", *n)
 }
 
-func downloadExportedFile(ctx context.Context, cfg *config.Config, client *lark.Client, userAccessToken string, fileToken string, filename string) (string, error) {
+func downloadExportedFile(ctx context.Context, cfg *config.Config, client *lark.Client, access *feishuExportAccess, fileToken string, filename string) (string, error) {
 	req := drivev1.NewDownloadExportTaskReqBuilder().
 		FileToken(fileToken).
 		Build()
 
-	var opts []larkcore.RequestOptionFunc
-	if userAccessToken != "" {
-		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken))
-	}
-	resp, err := client.Drive.V1.ExportTask.Download(ctx, req, opts...)
+	resp, err := callFeishuExport(access, func(opts ...larkcore.RequestOptionFunc) (*drivev1.DownloadExportTaskResp, error) {
+		resp, err := client.Drive.V1.ExportTask.Download(ctx, req, opts...)
+		if resp == nil {
+			return nil, fmt.Errorf("download export: %w", err)
+		}
+		return resp, feishuDownloadError(resp.ApiResp, resp.CodeError, err)
+	})
 	if err != nil {
-		return "", fmt.Errorf("download call failed: %w", err)
-	}
-	if !resp.Success() {
-		return "", fmt.Errorf("download error: code=%d msg=%s", resp.Code, resp.Msg)
+		return "", err
 	}
 	if resp.File == nil {
 		return "", fmt.Errorf("download returned empty file body")
@@ -333,7 +330,10 @@ func downloadExportedFile(ctx context.Context, cfg *config.Config, client *lark.
 	return outPath, nil
 }
 
-func exportFeishuDocToPDF(ctx context.Context, cfg *config.Config, client *lark.Client, userAccessToken string, rawURL string) (pdfPath string, filename string, err error) {
+func exportFeishuDocToPDF(ctx context.Context, cfg *config.Config, client *lark.Client, access *feishuExportAccess, rawURL string) (pdfPath string, filename string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, feishuExportMaxPolls*feishuExportPollInterval)
+	defer cancel()
+
 	docType, token, err := parseFeishuURL(rawURL)
 	if err != nil {
 		return "", "", err
@@ -342,24 +342,24 @@ func exportFeishuDocToPDF(ctx context.Context, cfg *config.Config, client *lark.
 	doc := &feishuDocInfo{Token: token, Type: docType}
 
 	if docType == "wiki" {
-		resolved, resolveErr := resolveWikiNode(ctx, client, userAccessToken, token)
+		resolved, resolveErr := resolveWikiNode(ctx, client, access, token)
 		if resolveErr != nil {
 			return "", "", fmt.Errorf("failed to resolve wiki node: %w", resolveErr)
 		}
 		doc = resolved
 	}
 
-	ticket, err := createExportTask(ctx, client, userAccessToken, doc)
+	ticket, err := createExportTask(ctx, client, access, doc)
 	if err != nil {
 		return "", "", err
 	}
 
-	fileToken, err := pollExportTask(ctx, client, userAccessToken, ticket, doc.Token)
+	fileToken, err := pollExportTask(ctx, client, access, ticket, doc.Token)
 	if err != nil {
 		return "", "", err
 	}
 
-	pdfPath, err = downloadExportedFile(ctx, cfg, client, userAccessToken, fileToken, doc.Filename)
+	pdfPath, err = downloadExportedFile(ctx, cfg, client, access, fileToken, doc.Filename)
 	if err != nil {
 		return "", "", err
 	}
@@ -414,20 +414,16 @@ func PreviewFeishuDocument(c *gin.Context) {
 	log.Printf("[feishu-preview] preview queue acquired url=%s wait=%s", req.URL, time.Since(queueStarted).Round(time.Millisecond))
 	defer releasePreview()
 
-	client, err := newFeishuClient(cfg)
+	client, err := newFeishuUserExportClient(cfg)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	pdfPath, filename, err := exportFeishuDocToPDF(c.Request.Context(), cfg, client, userToken, req.URL)
+	pdfPath, filename, err := exportFeishuDocToPDF(c.Request.Context(), cfg, client, userFeishuExportAccess(c, cfg, userToken), req.URL)
 	if err != nil {
 		log.Printf("[feishu-export] preview export failed url=%s err=%v", req.URL, err)
-		c.JSON(feishuExportHTTPStatus(err), gin.H{
-			"error":      "failed to export feishu document",
-			"error_code": "feishu_export_failed",
-			"details":    err.Error(),
-		})
+		writeFeishuExportError(c, err)
 		return
 	}
 	defer os.Remove(pdfPath)
@@ -545,20 +541,16 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 	log.Printf("[feishu-print] submit queue acquired printer=%s wait=%s", printerID, time.Since(queueStarted).Round(time.Millisecond))
 	defer releasePrintSubmitQueue()
 
-	client, err := newFeishuClient(cfg)
+	client, err := newFeishuUserExportClient(cfg)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
-	pdfPath, docFilename, err := exportFeishuDocToPDF(c.Request.Context(), cfg, client, userToken, reqBody.URL)
+	pdfPath, docFilename, err := exportFeishuDocToPDF(c.Request.Context(), cfg, client, userFeishuExportAccess(c, cfg, userToken), reqBody.URL)
 	if err != nil {
 		log.Printf("[feishu-export] print export failed url=%s err=%v", reqBody.URL, err)
-		c.JSON(feishuExportHTTPStatus(err), gin.H{
-			"error":      "failed to export feishu document",
-			"error_code": "feishu_export_failed",
-			"details":    err.Error(),
-		})
+		writeFeishuExportError(c, err)
 		return
 	}
 	defer os.Remove(pdfPath)

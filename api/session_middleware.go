@@ -193,20 +193,28 @@ func resolveFeishuSession(c *gin.Context, cfg *config.Config) (feishuUserInfo, f
 		}
 	}
 
+	token, err := refreshFeishuSessionAccess(c, cfg)
+	return user, user, token, err
+}
+
+func refreshFeishuSessionAccess(c *gin.Context, cfg *config.Config) (string, error) {
+	session := sessions.Default(c)
 	refresh, _ := session.Get(sessionKeyRefreshToken).(string)
 	if strings.TrimSpace(refresh) == "" || sessionValueExpired(session, sessionKeyRefreshExpires) {
-		return user, feishuUserInfo{}, "", errSessionExpired
+		return "", errSessionExpired
 	}
+
 	oauthV2, _ := session.Get(sessionKeyOAuthV2).(bool)
 	tokens, err := refreshFeishuSession(c.Request.Context(), cfg, refresh, oauthV2)
 	if err != nil {
-		return user, feishuUserInfo{}, "", err
+		return "", err
 	}
 	storeSessionTokens(session, tokens)
 	if err := session.Save(); err != nil {
-		return user, feishuUserInfo{}, "", err
+		return "", err
 	}
-	return user, user, tokens.AccessToken, nil
+	c.Set("auth_token", tokens.AccessToken)
+	return tokens.AccessToken, nil
 }
 
 type sessionRefresh struct {
