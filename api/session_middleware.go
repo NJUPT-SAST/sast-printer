@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"goprint/config"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-contrib/sessions"
@@ -18,12 +21,13 @@ import (
 )
 
 const (
-	sessionName     = "goprint_session"
-	sessionKeyUser  = "user"
-	sessionKeyToken = "token"
-	sessionKeyRefreshToken = "refresh_token"
-	sessionKeyAccessExpires = "access_token_expires_at"
+	sessionName              = "goprint_session"
+	sessionKeyUser           = "user"
+	sessionKeyToken          = "token"
+	sessionKeyRefreshToken   = "refresh_token"
+	sessionKeyAccessExpires  = "access_token_expires_at"
 	sessionKeyRefreshExpires = "refresh_token_expires_at"
+	sessionKeyOAuthV2        = "oauth_v2"
 )
 
 var fallbackSessionSecret = randomSessionSecret()
@@ -87,172 +91,206 @@ func sessionCookieSecure(cfg *config.Config) bool {
 	return cfg.Auth.Enabled
 }
 
-// SessionAuthRequired validates session-based authentication
+// SessionAuthRequired validates session-based authentication.
 func SessionAuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		start := time.Now()
-		method := c.Request.Method
-		path := c.FullPath()
-		if path == "" {
-			path = c.Request.URL.Path
-		}
-		clientIP := c.ClientIP()
-
 		cfg, err := requireConfig()
 		if err != nil {
-			log.Printf("[auth][session] config error method=%s path=%s ip=%s err=%v", method, path, clientIP, err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-
 		if !cfg.Auth.Enabled {
-			log.Printf("[auth][session] skip auth (disabled) method=%s path=%s ip=%s", method, path, clientIP)
 			c.Next()
 			return
 		}
 
-		session := sessions.Default(c)
-		userDataRaw := session.Get(sessionKeyUser)
-
-		if userDataRaw == nil {
-			log.Printf("[auth][session] reject no session method=%s path=%s ip=%s", method, path, clientIP)
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			c.Abort()
-			return
-		}
-
-		// userDataRaw is stored as feishuUserInfo
-		userData, ok := userDataRaw.(feishuUserInfo)
-		if !ok {
-			log.Printf("[auth][session] reject invalid session data method=%s path=%s ip=%s", method, path, clientIP)
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid session"})
-			c.Abort()
-			return
-		}
-
-		tokenStr := ""
-
-		// Optional: re-validate token with Feishu if needed
-		tokenRaw := session.Get(sessionKeyToken)
-		if rawTokenStr, ok := tokenRaw.(string); ok {
-			tokenStr = strings.TrimSpace(rawTokenStr)
-		}
-		if tokenStr != "" {
-			if exp, ok := session.Get(sessionKeyAccessExpires).(int64); ok && exp > 0 && time.Now().Unix() >= exp {
-				if refreshed, err := refreshSessionToken(c, cfg, session); err == nil { tokenStr = refreshed } else { session.Clear(); session.Save(); c.JSON(http.StatusUnauthorized, gin.H{"error":"session expired"}); c.Abort(); return }
-			}
-			// Validate token freshness
-			if validatedUser, err := validateFeishuToken(tokenStr, cfg); err == nil {
-				// Update session with fresh user data
-				userData = validatedUser
+		_, user, token, err := resolveFeishuSession(c, cfg)
+		if err != nil {
+			if errors.Is(err, errSessionExpired) {
+				ClearSession(c)
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session expired"})
 			} else {
-				log.Printf("[auth][session] token validation failed method=%s path=%s ip=%s err=%v", method, path, clientIP, err)
-				// Token expired, clear session
-				session.Clear()
-				session.Save()
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "session expired"})
-				c.Abort()
-				return
+				log.Printf("[auth][session] Feishu validation unavailable: %v", err)
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "Feishu session validation unavailable"})
 			}
+			return
 		}
-
 		c.Set("auth_provider", "feishu")
-		c.Set("auth_user", userData)
-		if tokenStr != "" {
-			c.Set("auth_token", tokenStr)
-		}
-		log.Printf("[auth][session] auth success method=%s path=%s ip=%s open_id=%s cost=%s",
-			method, path, clientIP, maskSensitive(userData.OpenID), time.Since(start))
+		c.Set("auth_user", user)
+		c.Set("auth_token", token)
 		c.Next()
 	}
 }
 
-// SetSession stores user info in session after successful OAuth login
-func SetSession(c *gin.Context, user feishuUserInfo, token string) error { return SetSessionWithTokens(c, user, token, "", 0, 0) }
+var errSessionExpired = errors.New("session expired")
+
+type feishuSessionTokens struct {
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	ExpiresIn        int64  `json:"expires_in"`
+	RefreshExpiresIn int64  `json:"refresh_token_expires_in"`
+}
+
+// SetSession creates a legacy session for a validated access token.
+func SetSession(c *gin.Context, user feishuUserInfo, token string) error {
+	return SetSessionWithTokens(c, user, token, "", 0, 0)
+}
 
 func SetSessionWithTokens(c *gin.Context, user feishuUserInfo, token, refresh string, accessExpiresIn, refreshExpiresIn int64) error {
-	session := sessions.Default(c)
-	session.Set(sessionKeyUser, user)
-	session.Set(sessionKeyToken, token)
-	if refresh != "" { session.Set(sessionKeyRefreshToken, refresh) }
-	if accessExpiresIn > 0 { session.Set(sessionKeyAccessExpires, time.Now().Add(time.Duration(accessExpiresIn)*time.Second).Unix()) }
-	if refreshExpiresIn > 0 { session.Set(sessionKeyRefreshExpires, time.Now().Add(time.Duration(refreshExpiresIn)*time.Second).Unix()) }
+	return saveLoginSession(c, user, feishuSessionTokens{token, refresh, accessExpiresIn, refreshExpiresIn}, false)
+}
 
-	if err := session.Save(); err != nil {
-		log.Printf("[auth][session] save failed ip=%s err=%v", c.ClientIP(), err)
-		return fmt.Errorf("failed to save session: %w", err)
+func saveLoginSession(c *gin.Context, user feishuUserInfo, tokens feishuSessionTokens, oauthV2 bool) error {
+	session := sessions.Default(c)
+	session.Clear()
+	session.Set(sessionKeyUser, user)
+	session.Set(sessionKeyOAuthV2, oauthV2)
+	storeSessionTokens(session, tokens)
+	return session.Save()
+}
+
+func storeSessionTokens(session sessions.Session, tokens feishuSessionTokens) {
+	now := time.Now().Unix()
+	session.Set(sessionKeyToken, tokens.AccessToken)
+	session.Delete(sessionKeyAccessExpires)
+	if tokens.ExpiresIn > 0 {
+		session.Set(sessionKeyAccessExpires, now+tokens.ExpiresIn)
+	}
+	if tokens.RefreshToken != "" {
+		old, _ := session.Get(sessionKeyRefreshToken).(string)
+		session.Set(sessionKeyRefreshToken, tokens.RefreshToken)
+		if tokens.RefreshToken != old {
+			session.Delete(sessionKeyRefreshExpires)
+		}
+		if tokens.RefreshExpiresIn > 0 {
+			session.Set(sessionKeyRefreshExpires, now+tokens.RefreshExpiresIn)
+		}
+	}
+}
+
+func sessionValueExpired(session sessions.Session, key string) bool {
+	expires, _ := session.Get(key).(int64)
+	return expires > 0 && time.Now().Unix() >= expires
+}
+
+// Return the signed-cookie identity separately so CheckSession can keep the SPA
+// signed in during a temporary Feishu outage without granting API access.
+func resolveFeishuSession(c *gin.Context, cfg *config.Config) (feishuUserInfo, feishuUserInfo, string, error) {
+	session := sessions.Default(c)
+	user, _ := session.Get(sessionKeyUser).(feishuUserInfo)
+	token, _ := session.Get(sessionKeyToken).(string)
+	if user == (feishuUserInfo{}) || strings.TrimSpace(token) == "" {
+		return user, feishuUserInfo{}, "", errSessionExpired
 	}
 
-	log.Printf("[auth][session] created ip=%s open_id=%s", c.ClientIP(), maskSensitive(user.OpenID))
-	return nil
+	if !sessionValueExpired(session, sessionKeyAccessExpires) {
+		fresh, err := validateFeishuToken(token, cfg)
+		if err == nil {
+			return user, fresh, token, nil
+		}
+		if !errors.Is(err, errSessionExpired) {
+			return user, feishuUserInfo{}, "", err
+		}
+	}
+
+	refresh, _ := session.Get(sessionKeyRefreshToken).(string)
+	if strings.TrimSpace(refresh) == "" || sessionValueExpired(session, sessionKeyRefreshExpires) {
+		return user, feishuUserInfo{}, "", errSessionExpired
+	}
+	oauthV2, _ := session.Get(sessionKeyOAuthV2).(bool)
+	tokens, err := refreshFeishuSession(c.Request.Context(), cfg, refresh, oauthV2)
+	if err != nil {
+		return user, feishuUserInfo{}, "", err
+	}
+	storeSessionTokens(session, tokens)
+	if err := session.Save(); err != nil {
+		return user, feishuUserInfo{}, "", err
+	}
+	return user, user, tokens.AccessToken, nil
 }
 
-func refreshSessionToken(c *gin.Context, cfg *config.Config, session sessions.Session) (string, error) {
-	raw, _ := session.Get(sessionKeyRefreshToken).(string); raw = strings.TrimSpace(raw)
-	if raw == "" { return "", fmt.Errorf("refresh token unavailable") }
-	if exp, ok := session.Get(sessionKeyRefreshExpires).(int64); ok && exp > 0 && time.Now().Unix() >= exp { return "", fmt.Errorf("refresh token expired") }
-	sdk, err := newFeishuSDKClient(cfg); if err != nil { return "", err }
-	resp, err := sdk.refreshAccessToken(c.Request.Context(), raw); if err != nil || resp == nil || !resp.Success() || resp.Data == nil || strings.TrimSpace(resp.Data.AccessToken)=="" { if err==nil { err=fmt.Errorf("feishu refresh rejected") }; return "", err }
-	session.Set(sessionKeyToken, resp.Data.AccessToken); session.Set(sessionKeyRefreshToken, resp.Data.RefreshToken)
-	session.Set(sessionKeyAccessExpires, time.Now().Add(time.Duration(resp.Data.ExpiresIn)*time.Second).Unix()); session.Set(sessionKeyRefreshExpires, time.Now().Add(time.Duration(resp.Data.RefreshExpiresIn)*time.Second).Unix()); session.Save()
-	return resp.Data.AccessToken, nil
+type sessionRefresh struct {
+	done   chan struct{}
+	tokens feishuSessionTokens
+	err    error
 }
 
-// ClearSession destroys the current session
+var sessionRefreshes = struct {
+	sync.Mutex
+	items map[[32]byte]*sessionRefresh
+}{items: make(map[[32]byte]*sessionRefresh)}
+
+func refreshFeishuSession(ctx context.Context, cfg *config.Config, token string, oauthV2 bool) (feishuSessionTokens, error) {
+	key := sha256.Sum256([]byte(cfg.Auth.Feishu.AppID + "\n" + token))
+	sessionRefreshes.Lock()
+	if pending := sessionRefreshes.items[key]; pending != nil {
+		sessionRefreshes.Unlock()
+		select {
+		case <-ctx.Done():
+			return feishuSessionTokens{}, ctx.Err()
+		case <-pending.done:
+			return pending.tokens, pending.err
+		}
+	}
+	pending := &sessionRefresh{done: make(chan struct{})}
+	sessionRefreshes.items[key] = pending
+	sessionRefreshes.Unlock()
+
+	// A cancelled browser request must not consume a rotating token for other requests.
+	pending.tokens, pending.err = requestFeishuRefresh(context.WithoutCancel(ctx), cfg, token, oauthV2)
+	close(pending.done)
+	remove := func() {
+		sessionRefreshes.Lock()
+		delete(sessionRefreshes.items, key)
+		sessionRefreshes.Unlock()
+	}
+	if pending.err != nil {
+		remove()
+	} else {
+		// Requests already sent with the previous cookie can reuse the rotated token.
+		time.AfterFunc(time.Minute, remove)
+	}
+	return pending.tokens, pending.err
+}
+
 func ClearSession(c *gin.Context) {
 	session := sessions.Default(c)
 	session.Clear()
-	session.Save()
-	log.Printf("[auth][session] cleared ip=%s", c.ClientIP())
+	if err := session.Save(); err != nil {
+		log.Printf("[auth][session] failed to clear cookie: %v", err)
+	}
 }
 
-// CheckSession verifies if a valid session exists
+// CheckSession verifies if a valid session exists.
 func CheckSession(c *gin.Context) {
 	cfg, err := requireConfig()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-
 	if !cfg.Auth.Enabled {
 		c.JSON(http.StatusOK, gin.H{"authenticated": false, "reason": "auth disabled"})
 		return
 	}
 
-	session := sessions.Default(c)
-	userDataRaw := session.Get(sessionKeyUser)
-
-	if userDataRaw == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false})
+	stored, user, _, err := resolveFeishuSession(c, cfg)
+	if errors.Is(err, errSessionExpired) {
+		ClearSession(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false, "reason": "session expired"})
 		return
 	}
-
-	userData, ok := userDataRaw.(feishuUserInfo)
-	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false})
-		return
-	}
-
-	// Optional: validate token if stored
-	tokenRaw := session.Get(sessionKeyToken)
-	if tokenStr, ok := tokenRaw.(string); ok && tokenStr != "" {
-		if _, err := validateFeishuToken(tokenStr, cfg); err != nil {
-			// Token invalid, clear session
-			session.Clear()
-			session.Save()
-			c.JSON(http.StatusUnauthorized, gin.H{"authenticated": false, "reason": "token expired"})
-			return
-		}
+	if err != nil {
+		log.Printf("[auth][session] Feishu validation unavailable: %v", err)
+		user = stored
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"authenticated": true,
 		"user": gin.H{
-			"open_id":    userData.OpenID,
-			"user_id":    userData.UserID,
-			"name":       userData.Name,
-			"avatar_url": userData.Avatar,
+			"open_id":    user.OpenID,
+			"user_id":    user.UserID,
+			"name":       user.Name,
+			"avatar_url": user.Avatar,
 		},
 	})
 }

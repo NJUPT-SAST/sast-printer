@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"goprint/config"
 
+	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
 
@@ -148,4 +150,109 @@ func clearFeishuTokenCacheForTest(token string) {
 	feishuTokenCache.Lock()
 	defer feishuTokenCache.Unlock()
 	delete(feishuTokenCache.items, token)
+}
+
+type sessionTestTransport func(*http.Request) (*http.Response, error)
+
+func (f sessionTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBrowserSessionRefreshAndOutage(t *testing.T) {
+	cfg := testSessionAuthConfig(false)
+	cfg.Auth.Feishu.TokenURL = "https://oauth.test/token"
+	cfg.Auth.Feishu.UserInfoURL = "https://oauth.test/user"
+	previous := getConfig()
+	SetConfig(cfg)
+	t.Cleanup(func() { SetConfig(previous) })
+
+	oldClient := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = oldClient })
+	refreshCalls := 0
+	outage := false
+	http.DefaultClient = &http.Client{Transport: sessionTestTransport(func(r *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		body := `{"code":0,"data":{"open_id":"ou_browser"}}`
+		switch r.URL.Path {
+		case "/token":
+			var fields map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["grant_type"] == "authorization_code" {
+				if fields["redirect_uri"] != "https://app.test/callback" || fields["code_verifier"] != "proof" {
+					t.Fatalf("OAuth exchange omitted redirect URI or PKCE verifier")
+				}
+				body = `{"code":0,"access_token":"first","refresh_token":"old-refresh","expires_in":900}`
+			} else {
+				refreshCalls++
+				if fields["refresh_token"] != "old-refresh" {
+					t.Fatal("wrong refresh token")
+				}
+				body = `{"code":0,"access_token":"new","refresh_token":"rotated","expires_in":900}`
+			}
+		case "/user":
+			if outage {
+				status = http.StatusServiceUnavailable
+			}
+		default:
+			t.Fatalf("unexpected upstream path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	t.Cleanup(func() {
+		for _, token := range []string{"first", "new"} {
+			clearFeishuTokenCacheForTest(token)
+		}
+	})
+
+	r := gin.New()
+	r.Use(SetupSessionMiddleware(cfg))
+	r.POST("/login", ExchangeFeishuCode)
+	r.GET("/session", CheckSession)
+	r.GET("/protected", SessionAuthRequired(), func(c *gin.Context) {
+		c.String(http.StatusOK, c.GetString("auth_token"))
+	})
+	r.POST("/expire-test-cookie", func(c *gin.Context) {
+		session := sessions.Default(c)
+		session.Set(sessionKeyAccessExpires, time.Now().Add(-time.Minute).Unix())
+		if err := session.Save(); err != nil {
+			t.Fatal(err)
+		}
+		c.Status(http.StatusNoContent)
+	})
+
+	request := func(method, route, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, route, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		r.ServeHTTP(response, req)
+		return response
+	}
+	cookieFrom := func(response *httptest.ResponseRecorder, status int) *http.Cookie {
+		t.Helper()
+		cookies := response.Result().Cookies()
+		if response.Code != status || len(cookies) != 1 {
+			t.Fatalf("status = %d, want %d and session cookie, body=%s", response.Code, status, response.Body)
+		}
+		return cookies[0]
+	}
+
+	original := cookieFrom(request(http.MethodPost, "/login", `{"code":"login","redirect_uri":"https://app.test/callback","code_verifier":"proof"}`, nil), http.StatusOK)
+	expired := cookieFrom(request(http.MethodPost, "/expire-test-cookie", "", original), http.StatusNoContent)
+	rotated := cookieFrom(request(http.MethodGet, "/session", "", expired), http.StatusOK)
+	late := request(http.MethodGet, "/protected", "", expired)
+	if late.Code != http.StatusOK || late.Body.String() != "new" || refreshCalls != 1 {
+		t.Fatalf("old cookie after refresh: status=%d refresh attempts=%d", late.Code, refreshCalls)
+	}
+
+	clearFeishuTokenCacheForTest("new")
+	outage = true
+	if response := request(http.MethodGet, "/session", "", rotated); response.Code != http.StatusOK || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("outage should preserve the session cookie: %d %s", response.Code, response.Body)
+	}
+	if response := request(http.MethodGet, "/protected", "", rotated); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("outage should stop protected requests: %d %s", response.Code, response.Body)
+	}
 }

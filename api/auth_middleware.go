@@ -207,6 +207,11 @@ func validateFeishuToken(token string, cfg *config.Config) (feishuUserInfo, erro
 	}
 
 	feishuTokenCache.Lock()
+	for key, item := range feishuTokenCache.items {
+		if !now.Before(item.ExpiresAt) {
+			delete(feishuTokenCache.items, key)
+		}
+	}
 	feishuTokenCache.items[token] = cachedFeishuToken{
 		User:      user,
 		ExpiresAt: now.Add(cacheTTL),
@@ -218,32 +223,20 @@ func validateFeishuToken(token string, cfg *config.Config) (feishuUserInfo, erro
 }
 
 func fetchFeishuUserInfo(token string, cfg *config.Config) (feishuUserInfo, error) {
-	sdkClient, err := newFeishuSDKClient(cfg)
+	endpoint := strings.TrimSpace(cfg.Auth.Feishu.UserInfoURL)
+	if endpoint == "" {
+		endpoint = "https://open.feishu.cn/open-apis/authen/v1/user_info"
+	}
+	var resp feishuUserInfoResponse
+	status, err := feishuAuthRequest(context.Background(), cfg, http.MethodGet, endpoint, token, nil, &resp)
 	if err != nil {
 		return feishuUserInfo{}, err
 	}
-
-	resp, err := sdkClient.getUserInfo(context.Background(), token)
-	if err != nil {
-		log.Printf("[auth][userinfo] sdk call failed token=%s err=%v", maskSensitive(token), err)
-		return feishuUserInfo{}, err
+	if status == http.StatusUnauthorized || resp.Code == 99991663 || resp.Code == 99991664 {
+		return feishuUserInfo{}, errSessionExpired
 	}
-	if resp == nil || resp.Data == nil {
-		log.Printf("[auth][userinfo] empty response token=%s", maskSensitive(token))
-		return feishuUserInfo{}, fmt.Errorf("empty response from feishu user_info")
+	if status/100 != 2 || resp.Code != 0 || resp.Data.OpenID == "" {
+		return feishuUserInfo{}, fmt.Errorf("Feishu user_info failed (HTTP %d, code %d)", status, resp.Code)
 	}
-	if !resp.Success() {
-		log.Printf("[auth][userinfo] feishu reject token=%s code=%d msg=%q request_id=%s", maskSensitive(token), resp.Code, resp.Msg, resp.RequestId())
-		return feishuUserInfo{}, fmt.Errorf("feishu user_info error: %s (code=%d, request_id=%s)", resp.Msg, resp.Code, resp.RequestId())
-	}
-
-	user := mapSDKUserInfo(resp.Data)
-	if user.UserID == "" && user.OpenID == "" && user.UnionID == "" {
-		log.Printf("[auth][userinfo] identity missing token=%s", maskSensitive(token))
-		return feishuUserInfo{}, fmt.Errorf("feishu user_info response missing user identity")
-	}
-
-	log.Printf("[auth][userinfo] success token=%s open_id=%s", maskSensitive(token), maskSensitive(user.OpenID))
-
-	return user, nil
+	return resp.Data, nil
 }

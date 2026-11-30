@@ -1,7 +1,7 @@
 package api
 
 import (
-	"context"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -19,7 +19,6 @@ type feishuTokenExchangeRequest struct {
 
 // BuildFeishuAuthorizeURL 生成飞书 OAuth 授权地址，供前端端外或回退流程使用。
 func BuildFeishuAuthorizeURL(c *gin.Context) {
-	log.Printf("[auth][authorize-url] request ip=%s query=%q", c.ClientIP(), c.Request.URL.RawQuery)
 
 	cfg, err := requireConfig()
 	if err != nil {
@@ -86,7 +85,6 @@ func BuildFeishuAuthorizeURL(c *gin.Context) {
 	}
 
 	u.RawQuery = q.Encode()
-	log.Printf("[auth][authorize-url] success ip=%s state=%s redirect_uri=%q app_id=%s", c.ClientIP(), state, rawRedirectURI, maskSensitive(appID))
 	c.JSON(http.StatusOK, gin.H{
 		"authorize_url": u.String(),
 		"state":         state,
@@ -105,13 +103,6 @@ func ExchangeFeishuCode(c *gin.Context) {
 		return
 	}
 
-	sdkClient, err := newFeishuSDKClient(cfg)
-	if err != nil {
-		log.Printf("[auth][code-login] sdk init failed ip=%s err=%v", c.ClientIP(), err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
 	var reqBody feishuTokenExchangeRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
 		log.Printf("[auth][code-login] invalid body ip=%s err=%v", c.ClientIP(), err)
@@ -120,50 +111,67 @@ func ExchangeFeishuCode(c *gin.Context) {
 	}
 
 	code := strings.TrimSpace(reqBody.Code)
-	log.Printf("[auth][code-login] payload ip=%s code=%s redirect_uri=%q code_verifier=%s", c.ClientIP(), maskSensitive(code), reqBody.RedirectURI, maskSensitive(reqBody.CodeVerifier))
 	if code == "" {
-		log.Printf("[auth][code-login] missing code ip=%s", c.ClientIP())
 		c.JSON(http.StatusBadRequest, gin.H{"error": "code is required"})
 		return
 	}
 
-	tokenResp, exchangeErr := sdkClient.exchangeCode(context.Background(), code)
-	if exchangeErr != nil {
-		log.Printf("[auth][code-login] exchange failed ip=%s code=%s err=%v", c.ClientIP(), maskSensitive(code), exchangeErr)
-		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to exchange authorization code", "details": exchangeErr.Error()})
-		return
-	}
-	if tokenResp == nil || !tokenResp.Success() || tokenResp.Data == nil || strings.TrimSpace(tokenResp.Data.AccessToken) == "" {
-		details := "feishu token exchange failed"
-		respCode := 0
-		requestID := ""
-		if tokenResp != nil {
-			details = tokenResp.Msg
-			respCode = tokenResp.Code
-			requestID = tokenResp.RequestId()
+	var tokens feishuSessionTokens
+	redirect := strings.TrimSpace(reqBody.RedirectURI)
+	verifier := strings.TrimSpace(reqBody.CodeVerifier)
+	browser := redirect != "" || verifier != ""
+	ctx := c.Request.Context()
+	if browser {
+		if redirect == "" {
+			redirect = strings.TrimSpace(cfg.Auth.Feishu.RedirectURI)
 		}
-		log.Printf("[auth][code-login] exchange rejected ip=%s code=%s feishu_code=%d request_id=%s msg=%q", c.ClientIP(), maskSensitive(code), respCode, requestID, details)
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"error":      "failed to exchange authorization code",
-			"details":    details,
-			"code":       respCode,
-			"request_id": requestID,
-		})
+		fields := map[string]string{"grant_type": "authorization_code", "code": code}
+		if redirect != "" {
+			fields["redirect_uri"] = redirect
+		}
+		if verifier != "" {
+			fields["code_verifier"] = verifier
+		}
+		tokens, err = browserOAuthTokens(ctx, cfg, fields)
+	} else {
+		// The current Feishu passport frontend sends only a code.
+		sdk, sdkErr := newFeishuSDKClient(cfg)
+		err = sdkErr
+		if err == nil {
+			resp, exchangeErr := sdk.exchangeCode(ctx, code)
+			err = exchangeErr
+			if err == nil {
+				if resp.Success() && resp.Data != nil && strings.TrimSpace(resp.Data.AccessToken) != "" {
+					t := resp.Data
+					tokens = feishuSessionTokens{t.AccessToken, t.RefreshToken, t.ExpiresIn, t.RefreshExpiresIn}
+				} else {
+					log.Printf("[auth][code-login] Feishu rejected code %d (request %s)", resp.Code, resp.RequestId())
+					err = errSessionExpired
+				}
+			}
+		}
+	}
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errSessionExpired) {
+			status = http.StatusUnauthorized
+		}
+		log.Printf("[auth][code-login] exchange failed: %v", err)
+		c.JSON(status, gin.H{"error": "failed to exchange authorization code"})
 		return
 	}
 
-	accessToken := strings.TrimSpace(tokenResp.Data.AccessToken)
-	log.Printf("[auth][code-login] exchange success ip=%s code=%s access_token=%s expires_in=%d", c.ClientIP(), maskSensitive(code), maskSensitive(accessToken), tokenResp.Data.ExpiresIn)
-	user, userErr := fetchFeishuUserInfo(accessToken, cfg)
-	if userErr != nil {
-		log.Printf("[auth][code-login] user_info failed ip=%s access_token=%s err=%v", c.ClientIP(), maskSensitive(accessToken), userErr)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "failed to fetch user info with exchanged token", "details": userErr.Error()})
+	user, err := validateFeishuToken(tokens.AccessToken, cfg)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errSessionExpired) {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"error": "failed to fetch Feishu user information"})
 		return
 	}
-
-	// Store user info and token in session
-	if err := SetSessionWithTokens(c, user, accessToken, tokenResp.Data.RefreshToken, tokenResp.Data.ExpiresIn, tokenResp.Data.RefreshExpiresIn); err != nil {
-		log.Printf("[auth][code-login] session failed ip=%s err=%v", c.ClientIP(), err)
+	if err := saveLoginSession(c, user, tokens, browser); err != nil {
+		log.Printf("[auth][code-login] session save failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create session"})
 		return
 	}

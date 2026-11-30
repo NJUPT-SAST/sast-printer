@@ -95,56 +95,18 @@ func (c *feishuSDKClient) exchangeCode(ctx context.Context, code string) (*larke
 }
 
 func (c *feishuSDKClient) refreshAccessToken(ctx context.Context, refreshToken string) (*larkext.RefreshAuthenAccessTokenResp, error) {
-	refreshToken = strings.TrimSpace(refreshToken); if refreshToken == "" { return nil, fmt.Errorf("refresh token is required") }
-	timeoutCtx, cancel := context.WithTimeout(ctx, c.timeout); defer cancel()
-	req := larkext.NewRefreshAuthenAccessTokenReqBuilder().Body(larkext.NewRefreshAuthenAccessTokenReqBodyBuilder().GrantType(larkext.GrantTypeRefreshCode).RefreshToken(refreshToken).Build()).Build()
-	resp, err := c.client.Ext.Authen.RefreshAuthenAccessToken(timeoutCtx, req); if err != nil { return nil, fmt.Errorf("failed to refresh access token via feishu sdk: %w", err) }; return resp, nil
-}
-
-func (c *feishuSDKClient) getUserInfo(ctx context.Context, token string) (*larkext.AuthenUserInfoResp, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return nil, fmt.Errorf("user access token is required")
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return nil, fmt.Errorf("refresh token is required")
 	}
-	log.Printf("[auth][sdk] user_info start token=%s", maskSensitive(token))
-
 	timeoutCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-
-	resp, err := c.client.Ext.Authen.AuthenUserInfo(timeoutCtx, larkcore.WithUserAccessToken(token))
+	req := larkext.NewRefreshAuthenAccessTokenReqBuilder().Body(larkext.NewRefreshAuthenAccessTokenReqBodyBuilder().GrantType(larkext.GrantTypeRefreshCode).RefreshToken(refreshToken).Build()).Build()
+	resp, err := c.client.Ext.Authen.RefreshAuthenAccessToken(timeoutCtx, req)
 	if err != nil {
-		log.Printf("[auth][sdk] user_info failed token=%s err=%v", maskSensitive(token), err)
-		return nil, fmt.Errorf("failed to query feishu user_info via sdk: %w", err)
+		return nil, fmt.Errorf("failed to refresh access token via feishu sdk: %w", err)
 	}
-	if resp == nil {
-		log.Printf("[auth][sdk] user_info got nil response token=%s", maskSensitive(token))
-		return nil, fmt.Errorf("empty response from feishu user_info api")
-	}
-
-	openID := ""
-	if resp.Data != nil {
-		openID = resp.Data.OpenID
-	}
-	log.Printf("[auth][sdk] user_info done token=%s success=%v feishu_code=%d feishu_msg=%q request_id=%s open_id=%s",
-		maskSensitive(token), resp.Success(), resp.Code, resp.Msg, resp.RequestId(), maskSensitive(openID))
-
 	return resp, nil
-}
-
-func mapSDKUserInfo(data *larkext.AuthenUserInfoRespBody) feishuUserInfo {
-	if data == nil {
-		return feishuUserInfo{}
-	}
-
-	return feishuUserInfo{
-		OpenID:    data.OpenID,
-		UnionID:   data.UnionID,
-		UserID:    data.UserID,
-		Name:      data.Name,
-		EnName:    data.EnName,
-		Avatar:    data.AvatarURL,
-		TenantKey: data.TenantKey,
-	}
 }
 
 func randomString(n int) string {
