@@ -10,6 +10,7 @@ services:
       - goprint-net
     # Add these because my environment sucks. Just hacky stuff
     environment:
+      GOPRINT_MANUAL_DUPLEX_STATE_DIR: /var/lib/goprint/manual-duplex
       HTTP_PROXY: ""
       HTTPS_PROXY: ""
       http_proxy: ""
@@ -19,6 +20,7 @@ services:
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - office-output:/tmp/office-output
+      - goprint-state:/var/lib/goprint
 
   office-converter:
     build:
@@ -55,6 +57,7 @@ services:
       # - ./office_converter/assets/fonts:/usr/local/share/fonts/custom:ro
 
 volumes:
+  goprint-state:
   office-output:
 
 networks:

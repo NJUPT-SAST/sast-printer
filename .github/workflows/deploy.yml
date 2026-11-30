@@ -5,152 +5,102 @@ permissions:
   contents: read
 
 on:
+  workflow_run:
+    workflows: [Build Image]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: Build Image workflow run ID to deploy
+        description: Successful main Build Image run ID to deploy
         required: true
         type: string
 
-env:
-  SERVICE_NAME: sast-goprint
-  REGISTRY_PREFIX: sast
-  TAR_FILE_NAME: new_image.tar
-  IMAGE_ARTIFACT_NAME: deploy-image
+concurrency:
+  group: goprint-production
+  cancel-in-progress: false
 
 jobs:
-  validate-deployment:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Validate deployment input
-        env:
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
-        run: |
-          set -euo pipefail
-
-          if ! [[ "${BUILD_RUN_ID}" =~ ^[0-9]+$ ]]; then
-            echo "::error::build_run_id must be a numeric GitHub Actions run ID"
-            exit 1
-          fi
-
-      - name: Validate deployment secrets
-        env:
-          SERVER_HOST: ${{ secrets.SERVER_HOST }}
-          SERVER_USER: ${{ secrets.SERVER_USER }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-
-          missing=0
-          for name in SERVER_HOST SERVER_USER SSH_PRIVATE_KEY; do
-            if [ -z "${!name}" ]; then
-              echo "::error::${name} repository secret is required for deployment"
-              missing=1
-            fi
-          done
-
-          if [ "$missing" -ne 0 ]; then
-            echo "Configure the missing secrets in GitHub repository settings before running Deploy."
-            exit 1
-          fi
-
   deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    needs: validate-deployment
+    env:
+      BUILD_RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Download built image artifact
+      - name: Validate build provenance
+        id: build
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/build-image.yml" and
+                   .head_repository.full_name == $repo and .head_branch == "main" and
+                   .event == "workflow_run" and .conclusion == "success") | .head_sha' <<< "$run")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$EVENT_NAME" != workflow_dispatch ]]; then
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')
+            if [[ "$sha" != "$main_sha" ]]; then
+              echo "A newer main commit superseded this build."
+              exit 0
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.build.outputs.sha != ''
+        with:
+          ref: ${{ steps.build.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download tested image
+        if: steps.build.outputs.sha != ''
         uses: actions/download-artifact@v4
         with:
-          name: ${{ env.IMAGE_ARTIFACT_NAME }}
-          run-id: ${{ inputs.build_run_id }}
+          name: deploy-image
+          run-id: ${{ env.BUILD_RUN_ID }}
           github-token: ${{ github.token }}
-          path: .
 
-      - name: Read image metadata
+      - name: Validate image metadata
+        if: steps.build.outputs.sha != ''
         id: metadata
         env:
-          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_SHA: ${{ steps.build.outputs.sha }}
         run: |
           set -euo pipefail
+          test -s new_image.tar
+          expected_tag=${BUILD_SHA:0:7}
+          jq -e --arg sha "$BUILD_SHA" --arg tag "$expected_tag" --arg run "$BUILD_RUN_ID" '
+            .image_name == "sast/sast-goprint" and .source_branch == "main" and
+            .source_sha == $sha and .image_tag == $tag and .build_run_id == $run
+          ' image-metadata.json >/dev/null
+          echo "tag=$expected_tag" >> "$GITHUB_OUTPUT"
 
-          test -s "${TAR_FILE_NAME}"
-          test -s image-metadata.json
-
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          import sys
-
-          with open("image-metadata.json", encoding="utf-8") as file:
-              metadata = json.load(file)
-
-          required = ("image_name", "image_tag", "source_sha", "build_run_id")
-          missing = [key for key in required if not metadata.get(key)]
-          if missing:
-              print(f"Missing metadata keys: {', '.join(missing)}", file=sys.stderr)
-              sys.exit(1)
-
-          expected_run_id = os.environ["BUILD_RUN_ID"]
-          if str(metadata["build_run_id"]) != expected_run_id:
-              print(
-                  f"Artifact build_run_id {metadata['build_run_id']} does not match requested {expected_run_id}",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-
-          print(f"image_tag={metadata['image_tag']}")
-          print(f"source_sha={metadata['source_sha']}")
-          PY
-
-      - name: Transfer image to Server
+      - name: Transfer tested image and deployment files
+        if: steps.build.outputs.sha != ''
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: ${{ env.TAR_FILE_NAME }}
-          target: "/data/${{ env.SERVICE_NAME }}/"
+          source: "new_image.tar,docker-compose.deploy.yml,.github/scripts/deploy-goprint.sh"
+          target: /data/sast-goprint/
 
-      - name: Execute Deployment Script on Server
+      - name: Deploy and verify running image
+        if: steps.build.outputs.sha != ''
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          IMAGE_TAG: ${{ steps.metadata.outputs.tag }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            set -e
-
-            SERVICE_DIR="/data/${{ env.SERVICE_NAME }}"
-            IMAGE_NAME="${{ env.REGISTRY_PREFIX }}/${{ env.SERVICE_NAME }}"
-            TAR_FILE="${{ env.TAR_FILE_NAME }}"
-            NEW_VERSION_TAG="${{ steps.metadata.outputs.image_tag }}"
-            SOURCE_SHA="${{ steps.metadata.outputs.source_sha }}"
-
-            cd "${SERVICE_DIR}"
-
-            echo "Deploying version: ${NEW_VERSION_TAG} (${SOURCE_SHA})"
-
-            echo "Loading new image from ${TAR_FILE}..."
-            docker load -i "${TAR_FILE}"
-
-            echo "Rotating image tags..."
-            if docker image inspect "${IMAGE_NAME}:current" >/dev/null 2>&1; then
-              if docker image inspect "${IMAGE_NAME}:backup" >/dev/null 2>&1; then
-                docker rmi "${IMAGE_NAME}:backup"
-              fi
-              docker tag "${IMAGE_NAME}:current" "${IMAGE_NAME}:backup"
-            else
-              echo "No current image found; skipping backup."
-            fi
-
-            docker tag "${IMAGE_NAME}:${NEW_VERSION_TAG}" "${IMAGE_NAME}:current"
-
-            echo "Starting service with Docker Compose..."
-            docker compose up -d --remove-orphans
-
-            echo "Cleaning temporary files and images..."
-            rm "${TAR_FILE}"
-            docker rmi "${IMAGE_NAME}:latest" || true
-            docker image prune -f
-
-            echo "Deployment succeeded: ${NEW_VERSION_TAG} (${SOURCE_SHA})"
+          envs: IMAGE_TAG
+          script: bash /data/sast-goprint/.github/scripts/deploy-goprint.sh
