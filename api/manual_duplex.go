@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"goprint/api/pdfutil"
 	"goprint/config"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +27,7 @@ import (
 type manualDuplexPending struct {
 	JobID             string
 	PrinterID         string
-	RemainingFilePath string
+	RemainingFilePath string `json:"-"`
 	Copies            int
 	PageCount         int
 	OpenID            string
@@ -41,11 +43,38 @@ const (
 	defaultManualDuplexExtendWindow   = 3 * time.Minute
 )
 
-var manualDuplexStore = struct {
-	sync.RWMutex
-	items map[string]manualDuplexPending
-}{
-	items: map[string]manualDuplexPending{},
+var manualDuplexStore sync.Mutex
+
+func manualDuplexStateDir() string {
+	if dir := strings.TrimSpace(os.Getenv("GOPRINT_MANUAL_DUPLEX_STATE_DIR")); dir != "" {
+		return dir
+	}
+	return filepath.Join(tempDir(), "manual-duplex")
+}
+
+func manualDuplexTokenValid(token string) bool {
+	if len(token) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(token)
+	return err == nil && token == strings.ToLower(token)
+}
+
+func writeManualDuplexPending(dir string, item manualDuplexPending) error {
+	file, err := os.CreateTemp(dir, ".state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	err = json.NewEncoder(file).Encode(item)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), filepath.Join(dir, "state.json"))
 }
 
 func saveManualDuplexPending(jobID, printerID, remainingFilePath string, copies int, openID string, pageCount int) (string, time.Time, error) {
@@ -53,111 +82,188 @@ func saveManualDuplexPending(jobID, printerID, remainingFilePath string, copies 
 	if err != nil {
 		return "", time.Time{}, err
 	}
-
-	now := time.Now()
-	ttl := manualDuplexTimeoutForPrinterID(printerID, pageCount)
-	expiresAt := now.Add(ttl)
+	root := manualDuplexStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", time.Time{}, err
+	}
 
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-	manualDuplexStore.items[token] = manualDuplexPending{
-		JobID:             jobID,
-		PrinterID:         printerID,
-		RemainingFilePath: remainingFilePath,
-		Copies:            copies,
-		PageCount:         pageCount,
-		OpenID:            openID,
-		CreatedAt:         now,
-		ExpiresAt:         expiresAt,
+	dir := filepath.Join(root, token)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", time.Time{}, err
+	}
+	saved := false
+	defer func() {
+		if !saved {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	source, err := os.Open(remainingFilePath)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	defer source.Close()
+
+	dest, err := os.OpenFile(filepath.Join(dir, "remaining.pdf"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	_, copyErr := io.Copy(dest, source)
+	closeErr := dest.Close()
+	if copyErr != nil {
+		return "", time.Time{}, copyErr
+	}
+	if closeErr != nil {
+		return "", time.Time{}, closeErr
 	}
 
+	now := time.Now()
+	expiresAt := now.Add(manualDuplexTimeoutForPrinterID(printerID, pageCount))
+	item := manualDuplexPending{
+		JobID: jobID, PrinterID: printerID, Copies: copies, OpenID: openID,
+		CreatedAt: now, ExpiresAt: expiresAt,
+	}
+	if err := writeManualDuplexPending(dir, item); err != nil {
+		return "", time.Time{}, err
+	}
+	saved = true
+	_ = os.Remove(remainingFilePath)
 	return token, expiresAt, nil
+}
+
+func readManualDuplexPending(dir string) (item manualDuplexPending, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		return item, err
+	}
+	err = json.Unmarshal(data, &item)
+	item.RemainingFilePath = filepath.Join(dir, "remaining.pdf")
+	return item, err
 }
 
 func getManualDuplexPending(token string) (manualDuplexPending, bool) {
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-	item, ok := manualDuplexStore.items[token]
-	if !ok {
+	return getManualDuplexPendingLocked(token)
+}
+
+func getManualDuplexPendingLocked(token string) (manualDuplexPending, bool) {
+	if !manualDuplexTokenValid(token) {
 		return manualDuplexPending{}, false
 	}
-
-	if time.Now().After(item.ExpiresAt) {
-		_ = os.Remove(item.RemainingFilePath)
-		delete(manualDuplexStore.items, token)
+	item, err := readManualDuplexPending(filepath.Join(manualDuplexStateDir(), token))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("[manual-duplex] read state: %v", err)
+		}
 		return manualDuplexPending{}, false
 	}
-
-	return item, ok
+	return item, time.Now().Before(item.ExpiresAt)
 }
 
 func claimManualDuplexPending(token string) (manualDuplexPending, bool) {
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-
-	item, ok := manualDuplexStore.items[token]
-	if !ok {
-		return manualDuplexPending{}, false
-	}
-	if time.Now().After(item.ExpiresAt) {
-		_ = os.Remove(item.RemainingFilePath)
-		delete(manualDuplexStore.items, token)
-		return manualDuplexPending{}, false
-	}
-	if item.ActionInProgress {
+	item, ok := getManualDuplexPendingLocked(token)
+	if !ok || item.ActionInProgress {
 		return manualDuplexPending{}, false
 	}
 	item.ActionInProgress = true
-	manualDuplexStore.items[token] = item
+	if err := writeManualDuplexPending(filepath.Join(manualDuplexStateDir(), token), item); err != nil {
+		log.Printf("[manual-duplex] claim state: %v", err)
+		return manualDuplexPending{}, false
+	}
 	return item, true
 }
 
 func extendManualDuplexPending(token string) (manualDuplexPending, bool, error) {
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-
-	item, ok := manualDuplexStore.items[token]
-	if !ok {
+	item, ok := getManualDuplexPendingLocked(token)
+	if !ok || item.ActionInProgress {
 		return manualDuplexPending{}, false, nil
 	}
 
-	now := time.Now()
-	if now.After(item.ExpiresAt) {
-		_ = os.Remove(item.RemainingFilePath)
-		delete(manualDuplexStore.items, token)
-		return manualDuplexPending{}, false, nil
-	}
-	if item.ActionInProgress {
-		return manualDuplexPending{}, false, nil
-	}
-
-	remaining := time.Until(item.ExpiresAt)
 	window := manualDuplexExtendWindow()
-	if remaining > window {
+	if time.Until(item.ExpiresAt) > window {
 		return item, true, fmt.Errorf("manual duplex hook can only be extended within %s of expiration", window.Round(time.Second))
 	}
 
-	item.ExpiresAt = now.Add(manualDuplexMinTimeout())
-	manualDuplexStore.items[token] = item
+	item.ExpiresAt = time.Now().Add(manualDuplexMinTimeout())
+	if err := writeManualDuplexPending(filepath.Join(manualDuplexStateDir(), token), item); err != nil {
+		return item, true, err
+	}
 	return item, true, nil
 }
 
 func releaseManualDuplexPending(token string) {
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-
-	item, ok := manualDuplexStore.items[token]
+	item, ok := getManualDuplexPendingLocked(token)
 	if !ok {
 		return
 	}
 	item.ActionInProgress = false
-	manualDuplexStore.items[token] = item
+	if err := writeManualDuplexPending(filepath.Join(manualDuplexStateDir(), token), item); err != nil {
+		log.Printf("[manual-duplex] release state: %v", err)
+	}
 }
 
 func deleteManualDuplexPending(token string) {
+	if !manualDuplexTokenValid(token) {
+		return
+	}
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
-	delete(manualDuplexStore.items, token)
+	if err := os.RemoveAll(filepath.Join(manualDuplexStateDir(), token)); err != nil {
+		log.Printf("[manual-duplex] remove state: %v", err)
+	}
+}
+
+func InitManualDuplexCleaner(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			cleanupManualDuplexPending(time.Now())
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func cleanupManualDuplexPending(now time.Time) {
+	manualDuplexStore.Lock()
+	defer manualDuplexStore.Unlock()
+	root := manualDuplexStateDir()
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("[manual-duplex] list stored jobs: %v", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !manualDuplexTokenValid(entry.Name()) {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		item, err := readManualDuplexPending(dir)
+		if err != nil {
+			// A shutdown during initial staging can leave a directory without metadata.
+			info, statErr := entry.Info()
+			if statErr != nil || now.Sub(info.ModTime()) < time.Hour {
+				continue
+			}
+		} else if now.Before(item.ExpiresAt) ||
+			(item.ActionInProgress && now.Before(item.ExpiresAt.Add(time.Hour))) {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("[manual-duplex] clean expired job: %v", err)
+		}
+	}
 }
 
 func manualDuplexPendingByToken(token string) (manualDuplexPending, bool) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -51,11 +52,25 @@ func TestClaimManualDuplexPendingPreventsConcurrentUse(t *testing.T) {
 	SetConfig(testManualDuplexConfig())
 	defer SetConfig(prevCfg)
 
-	token, _, err := saveManualDuplexPending("job-1", "printer-1", "/tmp/nonexistent-second-pass.pdf", 1, "", 1)
+	dir := t.TempDir()
+	t.Setenv("GOPRINT_MANUAL_DUPLEX_STATE_DIR", dir)
+	source := filepath.Join(dir, "input.pdf")
+	if err := os.WriteFile(source, []byte("remaining pages"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := saveManualDuplexPending("job-1", "printer-1", source, 1, "", 1)
 	if err != nil {
 		t.Fatalf("saveManualDuplexPending: %v", err)
 	}
 	defer deleteManualDuplexPending(token)
+
+	item, err := readManualDuplexPending(filepath.Join(dir, token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(item.RemainingFilePath); err != nil || string(content) != "remaining pages" {
+		t.Fatalf("remaining pages after reload = %q, %v", content, err)
+	}
 
 	if _, ok := claimManualDuplexPending(token); !ok {
 		t.Fatal("first claimManualDuplexPending failed")
@@ -89,7 +104,13 @@ func TestExtendManualDuplexPendingRequiresExtendWindow(t *testing.T) {
 	SetConfig(testManualDuplexConfig())
 	defer SetConfig(prevCfg)
 
-	token, _, err := saveManualDuplexPending("job-1", "printer-1", "/tmp/nonexistent-second-pass.pdf", 1, "", 1)
+	dir := t.TempDir()
+	t.Setenv("GOPRINT_MANUAL_DUPLEX_STATE_DIR", dir)
+	source := filepath.Join(dir, "input.pdf")
+	if err := os.WriteFile(source, []byte("remaining pages"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := saveManualDuplexPending("job-1", "printer-1", source, 1, "", 1)
 	if err != nil {
 		t.Fatalf("saveManualDuplexPending: %v", err)
 	}
@@ -103,11 +124,15 @@ func TestExtendManualDuplexPendingRequiresExtendWindow(t *testing.T) {
 		t.Fatalf("extendManualDuplexPending succeeded too early; expires_at=%s", pending.ExpiresAt)
 	}
 
-	manualDuplexStore.Lock()
-	item := manualDuplexStore.items[token]
+	stateDir := filepath.Join(dir, token)
+	item, err := readManualDuplexPending(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	item.ExpiresAt = time.Now().Add(2 * time.Minute)
-	manualDuplexStore.items[token] = item
-	manualDuplexStore.Unlock()
+	if err := writeManualDuplexPending(stateDir, item); err != nil {
+		t.Fatal(err)
+	}
 
 	extended, ok, err := extendManualDuplexPending(token)
 	if !ok || err != nil {

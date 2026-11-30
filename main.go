@@ -72,6 +72,7 @@ func main() {
 		log.Printf("Warning: failed to initialize temp directory: %v", err)
 	}
 	api.InitOfficeCacheCleaner(cfg)
+	api.InitManualDuplexCleaner(rootCtx)
 
 	if _, err := maybeStartOfficeConverter(rootCtx, cfg); err != nil {
 		log.Fatalf("Failed to start office converter service: %v", err)
@@ -94,16 +95,18 @@ func main() {
 
 	fmt.Printf("Running on http://%s\n", addr)
 
-	go func() {
-		<-rootCtx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- srv.ListenAndServe() }()
+	select {
+	case err := <-serverErr:
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Failed to start server: %v", err)
+		}
+	case <-rootCtx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("HTTP server shutdown failed: %v", err)
 		}
-	}()
-
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("Failed to start server: %v", err)
 	}
 }
