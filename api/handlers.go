@@ -1149,21 +1149,11 @@ func ListPrintJobs(c *gin.Context) {
 		return
 	}
 
-	printerID := c.Query("printer_id")
-	allJobs, err := store.ListJobsByUser(context.Background(), user, 500)
+	printerID := strings.TrimSpace(c.Query("printer_id"))
+	jobs, err := store.ListJobsByUser(c.Request.Context(), user, printerID, 500)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to query jobs from bitable", "details": err.Error()})
 		return
-	}
-
-	jobs := make([]map[string]interface{}, 0, len(allJobs))
-	for _, job := range allJobs {
-		if printerID != "" {
-			if fmt.Sprint(job["printer"]) != printerID {
-				continue
-			}
-		}
-		jobs = append(jobs, job)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1214,6 +1204,7 @@ func GetJobStatus(c *gin.Context) {
 		printerID := fieldAsString(record.Fields[bitableFieldPrinterID])
 		if printerCfg, exists := cfg.GetPrinterByID(printerID); exists {
 			if live := queryCUPSJob(c.Request.Context(), printerCfg, jobID); live != nil {
+				live.Title = fieldAsString(record.Fields[bitableFieldFileName])
 				c.JSON(http.StatusOK, live)
 				return
 			}
@@ -1256,7 +1247,7 @@ func queryCUPSJob(parent context.Context, printerCfg config.PrinterConfig, jobID
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	job, err := client.GetPrintJobDetailsContext(ctx, jobID)
-	if err != nil || job.PrinterID != name {
+	if err != nil || !strings.EqualFold(job.PrinterID, name) {
 		return nil
 	}
 	job.PrinterID = printerCfg.ID

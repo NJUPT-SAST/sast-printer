@@ -153,61 +153,21 @@ func (s *bitableJobStore) SaveJob(ctx context.Context, record printJobRecord) er
 }
 
 func (s *bitableJobStore) ListTrackableJobs(ctx context.Context) ([]trackableJob, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
-	out := make([]trackableJob, 0)
-	pageToken := ""
-
-	for {
-		reqBuilder := larkbitable.NewListAppTableRecordReqBuilder().
-			AppToken(s.appToken).
-			TableId(s.tableID).
-			PageSize(100)
-		if pageToken != "" {
-			reqBuilder = reqBuilder.PageToken(pageToken)
+	var jobs []trackableJob
+	statuses := []string{"pending", "held", "processing", "stopped", "pending_manual_continue", "pending-manual-continue"}
+	err := s.searchJobStatuses(ctx, nil, statuses, func(item *larkbitable.AppTableRecord) {
+		fields := item.Fields
+		id := strings.TrimSpace(fieldAsString(fields[bitableFieldJobID]))
+		printer := strings.TrimSpace(fieldAsString(fields[bitableFieldPrinterID]))
+		if id != "" && printer != "" {
+			submitted, _ := fieldAsTime(fields[bitableFieldSubmittedAt])
+			jobs = append(jobs, trackableJob{
+				JobID: id, PrinterID: printer, Status: normalizedJobStatus(fieldAsString(fields[bitableFieldStatus])),
+				SubmittedAt: submitted,
+			})
 		}
-
-		resp, err := s.client.Bitable.AppTableRecord.List(ctx, reqBuilder.Build())
-		if err != nil {
-			return nil, fmt.Errorf("bitable list records failed: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			if resp == nil {
-				return nil, fmt.Errorf("bitable list records failed: empty response")
-			}
-			return nil, fmt.Errorf("bitable list records failed: code=%d msg=%s", resp.Code, resp.Msg)
-		}
-
-		for _, item := range resp.Data.Items {
-			if item == nil {
-				continue
-			}
-			jobID := strings.TrimSpace(fieldAsString(item.Fields[bitableFieldJobID]))
-			printerID := strings.TrimSpace(fieldAsString(item.Fields[bitableFieldPrinterID]))
-			status := normalizedJobStatus(fieldAsString(item.Fields[bitableFieldStatus]))
-			if jobID == "" || printerID == "" {
-				continue
-			}
-			switch status {
-			case "pending", "held", "processing", "stopped", "pending_manual_continue":
-				submittedAt, _ := fieldAsTime(item.Fields[bitableFieldSubmittedAt])
-				out = append(out, trackableJob{
-					JobID:       jobID,
-					PrinterID:   printerID,
-					Status:      status,
-					SubmittedAt: submittedAt,
-				})
-			}
-		}
-
-		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
-			break
-		}
-		pageToken = *resp.Data.PageToken
-	}
-
-	return out, nil
+	})
+	return jobs, err
 }
 
 func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID string, now time.Time) (*printerActiveJobWarning, error) {
@@ -224,66 +184,34 @@ func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID
 
 	var printingWarning *printerActiveJobWarning
 	var manualWarning *printerActiveJobWarning
-	pageToken := ""
-
-	for {
-		reqBuilder := larkbitable.NewListAppTableRecordReqBuilder().
-			AppToken(s.appToken).
-			TableId(s.tableID).
-			UserIdType(larkbitable.UserIdTypeListAppTableRecordOpenId).
-			PageSize(100)
-		if pageToken != "" {
-			reqBuilder = reqBuilder.PageToken(pageToken)
-		}
-
-		resp, err := s.client.Bitable.AppTableRecord.List(ctx, reqBuilder.Build())
-		if err != nil {
-			return nil, fmt.Errorf("bitable list records failed: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			if resp == nil {
-				return nil, fmt.Errorf("bitable list records failed: empty response")
+	conditions := []*larkbitable.Condition{bitableCondition(bitableFieldPrinterID, "is", printerID)}
+	err := s.searchJobStatuses(ctx, conditions,
+		[]string{"pending", "pending_manual_continue", "pending-manual-continue"}, func(item *larkbitable.AppTableRecord) {
+			fields := item.Fields
+			if strings.TrimSpace(fieldAsString(fields[bitableFieldPrinterID])) != printerID {
+				return
 			}
-			return nil, fmt.Errorf("bitable list records failed: code=%d msg=%s request_id=%s", resp.Code, resp.Msg, resp.RequestId())
-		}
-
-		for _, item := range resp.Data.Items {
-			if item == nil || item.Fields == nil {
-				continue
-			}
-			if strings.TrimSpace(fieldAsString(item.Fields[bitableFieldPrinterID])) != printerID {
-				continue
-			}
-
-			status := normalizedJobStatus(fieldAsString(item.Fields[bitableFieldStatus]))
-			switch status {
+			switch normalizedJobStatus(fieldAsString(fields[bitableFieldStatus])) {
 			case "pending":
-				warning := mapRecordToActiveJobWarning(item.Fields, "printing")
+				warning := mapRecordToActiveJobWarning(fields, "printing")
 				if newerActiveWarning(warning, printingWarning) {
 					printingWarning = warning
 				}
 			case "pending_manual_continue":
-				duplexHook := fieldAsString(item.Fields[bitableFieldDuplexHook])
-				if duplexHook == "" {
-					continue
+				expiresAt, ok := calcDuplexHookExpiresAt(fields)
+				if fieldAsString(fields[bitableFieldDuplexHook]) == "" || !ok || !expiresAt.After(now) {
+					return
 				}
-				expiresAt, ok := calcDuplexHookExpiresAt(item.Fields)
-				if !ok || !expiresAt.After(now) {
-					continue
-				}
-				warning := mapRecordToActiveJobWarning(item.Fields, "manual_duplex")
+				warning := mapRecordToActiveJobWarning(fields, "manual_duplex")
 				warning.ExpiresAt = expiresAt
 				warning.HookExpiresAt = expiresAt.In(time.Local).Format("2006-01-02 15:04")
 				if newerActiveWarning(warning, manualWarning) {
 					manualWarning = warning
 				}
 			}
-		}
-
-		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
-			break
-		}
-		pageToken = *resp.Data.PageToken
+		})
+	if err != nil {
+		return nil, err
 	}
 
 	if manualWarning != nil {
@@ -292,58 +220,28 @@ func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID
 	return printingWarning, nil
 }
 
-func (s *bitableJobStore) ListJobsByUser(ctx context.Context, user feishuUserInfo, limit int) ([]map[string]interface{}, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-
+func (s *bitableJobStore) ListJobsByUser(ctx context.Context, user feishuUserInfo, printerID string, limit int) ([]map[string]interface{}, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-
 	jobs := make([]map[string]interface{}, 0)
-	pageToken := ""
-
-	for len(jobs) < limit {
-		reqBuilder := larkbitable.NewListAppTableRecordReqBuilder().
-			AppToken(s.appToken).
-			TableId(s.tableID).
-			UserIdType(larkbitable.UserIdTypeListAppTableRecordOpenId).
-			PageSize(100)
-		if pageToken != "" {
-			reqBuilder = reqBuilder.PageToken(pageToken)
-		}
-
-		resp, err := s.client.Bitable.AppTableRecord.List(ctx, reqBuilder.Build())
-		if err != nil {
-			return nil, fmt.Errorf("bitable list records failed: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			if resp == nil {
-				return nil, fmt.Errorf("bitable list records failed: empty response")
-			}
-			return nil, fmt.Errorf("bitable list records failed: code=%d msg=%s request_id=%s", resp.Code, resp.Msg, resp.RequestId())
-		}
-
-		for _, item := range resp.Data.Items {
-			if item == nil {
-				continue
-			}
-			if !isOwnedByUser(item.Fields, user) {
-				continue
-			}
-			jobs = append(jobs, mapRecordToJob(item))
-			if len(jobs) >= limit {
-				break
-			}
-		}
-
-		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
-			break
-		}
-		pageToken = *resp.Data.PageToken
+	openID := strings.TrimSpace(user.OpenID)
+	if openID == "" {
+		return jobs, nil
 	}
-
-	return jobs, nil
+	conditions := []*larkbitable.Condition{bitableCondition(bitableFieldUser, "contains", openID)}
+	if printerID != "" {
+		conditions = append(conditions, bitableCondition(bitableFieldPrinterID, "is", printerID))
+	}
+	sort := []*larkbitable.Sort{larkbitable.NewSortBuilder().FieldName(bitableFieldSubmittedAt).Desc(true).Build()}
+	err := s.searchJobs(ctx, conditions, sort, func(item *larkbitable.AppTableRecord) bool {
+		if isOwnedByUser(item.Fields, user) &&
+			(printerID == "" || fieldAsString(item.Fields[bitableFieldPrinterID]) == printerID) {
+			jobs = append(jobs, mapRecordToJob(item))
+		}
+		return len(jobs) < limit
+	})
+	return jobs, err
 }
 
 func isOwnedByUser(fields map[string]interface{}, user feishuUserInfo) bool {
@@ -764,20 +662,13 @@ func (s *bitableJobStore) UpdateManualDuplexExpireAt(ctx context.Context, jobID 
 }
 
 func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fields map[string]interface{}) error {
+	recordID, err := s.findRecordIDByJobID(ctx, jobID)
+	if err != nil {
+		return err
+	}
 	maxRetries := 3
 	var lastErr error
-
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		recordID, err := s.findRecordIDByJobID(ctx, jobID)
-		if err != nil {
-			lastErr = err
-			if attempt < maxRetries {
-				log.Printf("[bitable] find record attempt %d/%d failed job_id=%s err=%v", attempt, maxRetries, jobID, err)
-				time.Sleep(time.Duration(attempt) * time.Second)
-				continue
-			}
-			return fmt.Errorf("failed to find record after %d attempts: %w", maxRetries, err)
-		}
 
 		req := larkbitable.NewUpdateAppTableRecordReqBuilder().
 			AppToken(s.appToken).
@@ -793,7 +684,11 @@ func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fie
 			lastErr = err
 			if attempt < maxRetries {
 				log.Printf("[bitable] update attempt %d/%d failed job_id=%s err=%v", attempt, maxRetries, jobID, err)
-				time.Sleep(time.Duration(attempt) * time.Second)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Duration(attempt) * time.Second):
+				}
 				continue
 			}
 			return fmt.Errorf("bitable update record failed after %d attempts: %w", maxRetries, err)
@@ -807,7 +702,11 @@ func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fie
 
 			if attempt < maxRetries {
 				log.Printf("[bitable] update attempt %d/%d rejected job_id=%s err=%v", attempt, maxRetries, jobID, lastErr)
-				time.Sleep(time.Duration(attempt) * time.Second)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Duration(attempt) * time.Second):
+				}
 				continue
 			}
 			return fmt.Errorf("bitable update record rejected after %d attempts: %w", maxRetries, lastErr)
@@ -824,51 +723,29 @@ func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fie
 
 func (s *bitableJobStore) findRecordIDByJobID(ctx context.Context, jobID string) (string, error) {
 	jobID = strings.TrimSpace(jobID)
-	if jobID == "" {
-		return "", fmt.Errorf("job_id is required")
-	}
-
-	pageToken := ""
-
-	for {
-		reqBuilder := larkbitable.NewListAppTableRecordReqBuilder().
-			AppToken(s.appToken).
-			TableId(s.tableID).
-			PageSize(100)
-		if pageToken != "" {
-			reqBuilder = reqBuilder.PageToken(pageToken)
-		}
-
-		resp, err := s.client.Bitable.AppTableRecord.List(ctx, reqBuilder.Build())
-		if err != nil {
-			return "", fmt.Errorf("bitable list records failed: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			if resp == nil {
-				return "", fmt.Errorf("bitable list records failed: empty response")
-			}
-			return "", fmt.Errorf("bitable list records failed: code=%d msg=%s request_id=%s", resp.Code, resp.Msg, resp.RequestId())
-		}
-
-		for _, item := range resp.Data.Items {
-			if item == nil {
-				continue
-			}
-			if fieldAsString(item.Fields[bitableFieldJobID]) == jobID {
-				if item.RecordId != nil {
-					return *item.RecordId, nil
+	var recordID string
+	ambiguous := false
+	err := s.searchJobs(ctx, []*larkbitable.Condition{bitableCondition(bitableFieldJobID, "is", jobID)}, nil,
+		func(item *larkbitable.AppTableRecord) bool {
+			if item.RecordId != nil && *item.RecordId != "" && fieldAsString(item.Fields[bitableFieldJobID]) == jobID {
+				if recordID != "" && recordID != *item.RecordId {
+					ambiguous = true
+					return false
 				}
-				break
+				recordID = *item.RecordId
 			}
-		}
-
-		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
-			break
-		}
-		pageToken = *resp.Data.PageToken
+			return true
+		})
+	if err != nil {
+		return "", err
 	}
-
-	return "", fmt.Errorf("job_id not found in bitable: %s", jobID)
+	if ambiguous {
+		return "", fmt.Errorf("job ID matches multiple bitable records: %s", jobID)
+	}
+	if recordID == "" {
+		return "", fmt.Errorf("job ID not found in bitable: %s", jobID)
+	}
+	return recordID, nil
 }
 
 // DeleteJobByUserAndJobID 根据当前用户和 job_id 删除多维表中的任务记录。
@@ -881,59 +758,14 @@ func (s *bitableJobStore) DeleteJobByUserAndJobID(ctx context.Context, user feis
 		return false, fmt.Errorf("job_id is required")
 	}
 
-	recordID := ""
-	pageToken := ""
-
-	for recordID == "" {
-		reqBuilder := larkbitable.NewListAppTableRecordReqBuilder().
-			AppToken(s.appToken).
-			TableId(s.tableID).
-			UserIdType(larkbitable.UserIdTypeListAppTableRecordOpenId).
-			PageSize(100)
-		if pageToken != "" {
-			reqBuilder = reqBuilder.PageToken(pageToken)
-		}
-
-		resp, err := s.client.Bitable.AppTableRecord.List(ctx, reqBuilder.Build())
-		if err != nil {
-			return false, fmt.Errorf("bitable list records failed: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			if resp == nil {
-				return false, fmt.Errorf("bitable list records failed: empty response")
-			}
-			return false, fmt.Errorf("bitable list records failed: code=%d msg=%s request_id=%s", resp.Code, resp.Msg, resp.RequestId())
-		}
-
-		for _, item := range resp.Data.Items {
-			if item == nil || item.Fields == nil {
-				continue
-			}
-			if !isOwnedByUser(item.Fields, user) {
-				continue
-			}
-			if fieldAsString(item.Fields[bitableFieldJobID]) != jobID {
-				continue
-			}
-			if item.RecordId != nil {
-				recordID = *item.RecordId
-			}
-			break
-		}
-
-		if recordID != "" {
-			break
-		}
-
-		if resp.Data.HasMore == nil || !*resp.Data.HasMore || resp.Data.PageToken == nil || *resp.Data.PageToken == "" {
-			break
-		}
-		pageToken = *resp.Data.PageToken
+	record, err := s.findOwnedJob(ctx, user, jobID)
+	if err != nil {
+		return false, err
 	}
-
-	if recordID == "" {
+	if record == nil || record.RecordId == nil {
 		return false, nil
 	}
+	recordID := *record.RecordId
 
 	delReq := larkbitable.NewDeleteAppTableRecordReqBuilder().
 		AppToken(s.appToken).

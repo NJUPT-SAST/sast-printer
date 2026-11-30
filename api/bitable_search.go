@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	larkbitable "github.com/larksuite/oapi-sdk-go/v3/service/bitable/v1"
@@ -13,9 +14,35 @@ func bitableCondition(field, operator string, values ...string) *larkbitable.Con
 }
 
 func (s *bitableJobStore) searchJobs(ctx context.Context, conditions []*larkbitable.Condition, sort []*larkbitable.Sort, visit func(*larkbitable.AppTableRecord) bool) error {
-	body := larkbitable.NewSearchAppTableRecordReqBodyBuilder()
+	filter := larkbitable.NewFilterInfoBuilder().Conjunction("and").Conditions(conditions).Build()
+	if len(conditions) == 0 {
+		filter = nil
+	}
+	return s.searchJobsWithFilter(ctx, filter, sort, visit)
+}
+
+func (s *bitableJobStore) searchJobStatuses(ctx context.Context, conditions []*larkbitable.Condition, statuses []string, visit func(*larkbitable.AppTableRecord)) error {
+	var statusConditions []*larkbitable.Condition
+	for _, status := range statuses {
+		statusConditions = append(statusConditions, bitableCondition(bitableFieldStatus, "is", status))
+	}
+	or := larkbitable.NewChildrenFilterBuilder().Conjunction("or").Conditions(statusConditions).Build()
+	filter := larkbitable.NewFilterInfoBuilder().Conjunction("and").Children([]*larkbitable.ChildrenFilter{or})
 	if len(conditions) > 0 {
-		body.Filter(larkbitable.NewFilterInfoBuilder().Conjunction("and").Conditions(conditions).Build())
+		filter.Conditions(conditions)
+	}
+	return s.searchJobsWithFilter(ctx, filter.Build(), nil, func(item *larkbitable.AppTableRecord) bool {
+		if slices.Contains(statuses, strings.TrimSpace(fieldAsString(item.Fields[bitableFieldStatus]))) {
+			visit(item)
+		}
+		return true
+	})
+}
+
+func (s *bitableJobStore) searchJobsWithFilter(ctx context.Context, filter *larkbitable.FilterInfo, sort []*larkbitable.Sort, visit func(*larkbitable.AppTableRecord) bool) error {
+	body := larkbitable.NewSearchAppTableRecordReqBodyBuilder()
+	if filter != nil {
+		body.Filter(filter)
 	}
 	if len(sort) > 0 {
 		body.Sort(sort)
