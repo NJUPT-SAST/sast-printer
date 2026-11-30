@@ -1,10 +1,12 @@
 package cups
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -194,6 +196,10 @@ func (c *CupsClient) GetPrintJobs(printerID string) ([]PrintJob, error) {
 
 // GetPrintJobDetails 获取单个打印任务的详细信息
 func (c *CupsClient) GetPrintJobDetails(jobID int) (*PrintJob, error) {
+	return c.GetPrintJobDetailsContext(context.Background(), jobID)
+}
+
+func (c *CupsClient) GetPrintJobDetailsContext(ctx context.Context, jobID int) (*PrintJob, error) {
 	log.Printf("Acquiring details for job %d\n", jobID)
 	client := c.newIPPClient()
 
@@ -205,7 +211,7 @@ func (c *CupsClient) GetPrintJobDetails(jobID int) (*PrintJob, error) {
 		ipp.AttributeJobPrinterURI,
 	}
 
-	attrs, err := client.GetJobAttributes(jobID, attributes)
+	attrs, err := client.GetJobAttributesContext(ctx, jobID, attributes)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get job attributes: %w", err)
 	}
@@ -392,9 +398,8 @@ func extractPrinterNameFromURI(uri string) string {
 	if uri == "" {
 		return ""
 	}
-	parts := strings.Split(uri, "/")
-	if len(parts) > 0 {
-		return parts[len(parts)-1]
+	if parsed, err := url.Parse(uri); err == nil {
+		return filepath.Base(parsed.Path)
 	}
-	return uri
+	return ""
 }

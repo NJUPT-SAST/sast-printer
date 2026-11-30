@@ -380,6 +380,7 @@ func mapRecordToJob(record *larkbitable.AppTableRecord) map[string]interface{} {
 
 	job := map[string]interface{}{
 		"id":           fieldAsInt(fields[bitableFieldID]),
+		"job_id":       fieldAsString(fields[bitableFieldJobID]),
 		"printer_id":   fieldAsString(fields[bitableFieldPrinterID]),
 		"file_name":    fieldAsString(fields[bitableFieldFileName]),
 		"status":       fieldAsString(fields[bitableFieldStatus]),

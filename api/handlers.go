@@ -1183,7 +1183,7 @@ func ListPrintJobs(c *gin.Context) {
 func GetJobStatus(c *gin.Context) {
 	jobIDStr := c.Param("id")
 	jobID, err := strconv.Atoi(jobIDStr)
-	if err != nil {
+	if err != nil || jobID <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":  "Invalid job ID format",
 			"job_id": jobIDStr,
@@ -1197,17 +1197,48 @@ func GetJobStatus(c *gin.Context) {
 		return
 	}
 
-	var job *cups.PrintJob
-	for _, printerCfg := range cfg.Printers {
-		cupsClient, _, clientErr := newCupsClientForPrinter(printerCfg)
-		if clientErr != nil {
-			continue
+	if cfg.Auth.Enabled {
+		user, ok := currentAuthUser(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "missing authenticated user context"})
+			return
+		}
+		store, err := newBitableJobStore(cfg)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "job store is not available"})
+			return
+		}
+		record, err := store.findOwnedJob(c.Request.Context(), user, strconv.Itoa(jobID))
+		if err != nil {
+			log.Printf("[jobs] ownership lookup failed: %v", err)
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify job ownership"})
+			return
+		}
+		if record == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
+			return
+		}
+		printerID := fieldAsString(record.Fields[bitableFieldPrinterID])
+		if printerCfg, exists := cfg.GetPrinterByID(printerID); exists {
+			if live := queryCUPSJob(c.Request.Context(), printerCfg, jobID); live != nil {
+				c.JSON(http.StatusOK, live)
+				return
+			}
 		}
 
-		candidate, queryErr := cupsClient.GetPrintJobDetails(jobID)
-		if queryErr == nil {
-			candidate.PrinterID = printerCfg.ID
-			job = candidate
+		// Completed jobs can be purged from CUPS before their history expires.
+		c.JSON(http.StatusOK, cups.PrintJob{
+			ID: strconv.Itoa(jobID), PrinterID: printerID,
+			Title:     fieldAsString(record.Fields[bitableFieldFileName]),
+			Status:    fieldAsString(record.Fields[bitableFieldStatus]),
+			CreatedAt: fieldAsBitableDateTime(record.Fields[bitableFieldSubmittedAt]),
+		})
+		return
+	}
+
+	var job *cups.PrintJob
+	for _, printerCfg := range cfg.Printers {
+		if job = queryCUPSJob(c.Request.Context(), printerCfg, jobID); job != nil {
 			break
 		}
 	}
@@ -1222,6 +1253,21 @@ func GetJobStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, job)
+}
+
+func queryCUPSJob(parent context.Context, printerCfg config.PrinterConfig, jobID int) *cups.PrintJob {
+	client, name, err := newCupsClientForPrinter(printerCfg)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	job, err := client.GetPrintJobDetailsContext(ctx, jobID)
+	if err != nil || job.PrinterID != name {
+		return nil
+	}
+	job.PrinterID = printerCfg.ID
+	return job
 }
 
 // CancelPrintJob 取消打印任务
