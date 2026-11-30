@@ -9,6 +9,7 @@ import (
 
 	"goprint/config"
 
+	"github.com/go-pdf/fpdf"
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 )
@@ -158,5 +159,37 @@ func testManualDuplexConfig() *config.Config {
 				ManualDuplexPerPageTimeout: "30s",
 			},
 		},
+	}
+}
+
+func TestBuildOrderedPDFPreservesRepeatedPageOrder(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testManualDuplexConfig()
+	cfg.Printing.TempDir = dir
+	old := getConfig()
+	SetConfig(cfg)
+	t.Cleanup(func() { SetConfig(old) })
+
+	source := filepath.Join(dir, "source.pdf")
+	pdf := fpdf.New("P", "pt", "A4", "")
+	for _, width := range []float64{300, 400} {
+		pdf.AddPageFormat("P", fpdf.SizeType{Wd: width, Ht: 500})
+	}
+	if err := pdf.OutputFileAndClose(source); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "copies.pdf")
+	want := []float64{400, 300, 400, 300}
+	if err := buildOrderedPDF(source, output, []string{"2", "1", "2", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	dims, err := pdfapi.PageDimsFile(output)
+	if err != nil || len(dims) != len(want) {
+		t.Fatalf("pages=%v, err=%v", dims, err)
+	}
+	for i, width := range want {
+		if dims[i].Width != width {
+			t.Fatalf("page %d width=%.0f want=%.0f", i+1, dims[i].Width, width)
+		}
 	}
 }

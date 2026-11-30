@@ -639,10 +639,15 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 	}
 
 	parts := make([]string, 0, len(selectors))
-	for i, selector := range selectors {
-		partPath := filepath.Join(workDir, fmt.Sprintf("part-%04d.pdf", i))
-		if err := pdfapi.TrimFile(sourcePath, partPath, []string{selector}, nil); err != nil {
-			return err
+	extracted := make(map[string]string)
+	for _, selector := range selectors {
+		partPath, exists := extracted[selector]
+		if !exists {
+			partPath = filepath.Join(workDir, fmt.Sprintf("part-%04d.pdf", len(extracted)))
+			if err := pdfapi.TrimFile(sourcePath, partPath, []string{selector}, nil); err != nil {
+				return err
+			}
+			extracted[selector] = partPath
 		}
 		parts = append(parts, partPath)
 	}
