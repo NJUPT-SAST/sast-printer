@@ -887,7 +887,7 @@ paths:
       tags:
         - 打印任务
       summary: 获取打印任务状态
-      description: 获取指定打印任务的详细状态和信息
+      description: 获取当前用户的任务详情。CUPS 不再保留该任务时返回已保存的记录。
       operationId: getJobStatus
       parameters:
         - name: id
@@ -1288,7 +1288,7 @@ components:
         status:
           type: string
           description: 打印机状态
-          enum: [idle, processing, stopped]
+          enum: [idle, processing, stopped, unavailable]
           example: "idle"
         model:
           type: string
@@ -1343,6 +1343,10 @@ components:
           type: integer
           description: 任务ID（Bitable 自增序号）
           example: 1
+        job_id:
+          type: string
+          description: CUPS 任务 ID
+          example: "123"
         printer_id:
           type: string
           description: 打印机 ID

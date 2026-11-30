@@ -75,7 +75,7 @@ go run main.go /path/to/config.yaml
 - `office-converter`：Python gRPC 转换服务（50061，容器内通信）
 
 两者通过 Docker 网络通信，地址由 `office_conversion.grpc_address` 指向 `office-converter:50061`。
-同时通过共享卷 `office-output` 交换转换后的 PDF 文件。
+同时通过共享卷 `office-output` 交换转换后的 PDF 文件。GoPrint 使用独立卷 `goprint-state` 保留手动双面续打状态和第二遍 PDF。
 
 1. 准备配置
 
@@ -110,6 +110,12 @@ docker compose logs -f goprint office-converter
 ```bash
 docker exec sast-office-converter sh -lc "fc-list | wc -l"
 ```
+
+## GitHub Actions 部署
+
+`main` 的推送依次触发测试、镜像构建和生产部署。新容器通过 `/health` 且镜像 ID 匹配后才视为发布成功。启动失败时会切回先前运行的镜像。手动部署可运行 Deploy workflow，并提供成功的 Build Image run ID。
+
+部署会在服务目录使用服务器现有 Compose 配置以及 `docker-compose.deploy.yml`，并将 GoPrint 镜像固定为 `sast/sast-goprint:current`。单独操作生产 Compose 时也应加载该覆盖文件。
 
 ## API 概览
 
@@ -560,7 +566,8 @@ printers:
 - `printing.manual_duplex_min_timeout`：手动双面 hook 最短等待时间（默认 `10m`）
 - `printing.manual_duplex_extend_window`：允许用户延长手动双面等待时间的剩余时间窗口（默认 `3m`）
 - `printing.manual_duplex_hook_ttl`：兼容旧配置；未设置 `manual_duplex_min_timeout` 时作为最短等待时间回退值
-- `printing.temp_dir`：短期上传、预览、导出、手动双面等临时文件目录（默认 `/tmp/goprint`）
+- `printing.temp_dir`：短期上传、预览和导出的临时文件目录（默认 `/tmp/goprint`）
+- `GOPRINT_MANUAL_DUPLEX_STATE_DIR`：手动双面续打目录。Compose 将它放在持久卷中，裸机默认使用 `printing.temp_dir/manual-duplex`。
 
 ### Sane API
 
@@ -577,6 +584,8 @@ printers:
 - `job_store.feishu.request_timeout`：请求超时（默认 `3s`）
 
 任务表需要包含 `job_id`、`printer_id`、`file_name`、`status`、`copies`、`page_count`、`duplex`、`duplex_hook`、`duplex_expire_at`、`user`、`submitted_at` 等字段；`duplex_expire_at` 为日期时间字段，格式与 `submitted_at` 一致，用于判断手动双面翻面等待是否仍有效。
+
+启用任务存储后，服务在每天北京时间 03:00 清理提交时间超过三个日历月的打印记录。日期缺失或无法解析的记录会保留。
 
 ### Office Conversion
 
