@@ -8,13 +8,15 @@ import (
 
 const DefaultWaitTimeout = 60 * time.Second
 
-var queue = make(chan struct{}, 1)
+type Queue chan struct{}
 
-func init() {
-	queue <- struct{}{}
+func New() Queue {
+	q := make(Queue, 1)
+	q <- struct{}{}
+	return q
 }
 
-func Acquire(ctx context.Context, timeout time.Duration) error {
+func (q Queue) Acquire(ctx context.Context, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = DefaultWaitTimeout
 	}
@@ -27,11 +29,15 @@ func Acquire(ctx context.Context, timeout time.Duration) error {
 			return fmt.Errorf("print submit queue wait timeout after %s", timeout)
 		}
 		return waitCtx.Err()
-	case <-queue:
+	case <-q:
+		if err := waitCtx.Err(); err != nil {
+			q.Release()
+			return err
+		}
 		return nil
 	}
 }
 
-func Release() {
-	queue <- struct{}{}
+func (q Queue) Release() {
+	q <- struct{}{}
 }

@@ -3,10 +3,14 @@ package api
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"goprint/api/submitqueue"
 )
+
+var printQueue = submitqueue.New()
+var previewQueue = submitqueue.New()
 
 func printQueueWaitTimeout() time.Duration {
 	cfg := getConfig()
@@ -21,9 +25,16 @@ func printQueueWaitTimeout() time.Duration {
 }
 
 func acquirePrintSubmitQueue(ctx context.Context) error {
-	return submitqueue.Acquire(ctx, printQueueWaitTimeout())
+	return printQueue.Acquire(ctx, printQueueWaitTimeout())
 }
 
 func releasePrintSubmitQueue() {
-	submitqueue.Release()
+	printQueue.Release()
+}
+
+func acquirePreviewQueue(ctx context.Context) (func(), error) {
+	if err := previewQueue.Acquire(ctx, printQueueWaitTimeout()); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(previewQueue.Release), nil
 }

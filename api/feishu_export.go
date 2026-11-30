@@ -400,9 +400,10 @@ func PreviewFeishuDocument(c *gin.Context) {
 	}
 
 	queueStarted := time.Now()
-	log.Printf("[feishu-preview] waiting submit queue url=%s", req.URL)
-	if err := acquirePrintSubmitQueue(c.Request.Context()); err != nil {
-		log.Printf("[feishu-preview] submit queue unavailable url=%s err=%v", req.URL, err)
+	log.Printf("[feishu-preview] waiting preview queue url=%s", req.URL)
+	releasePreview, err := acquirePreviewQueue(c.Request.Context())
+	if err != nil {
+		log.Printf("[feishu-preview] preview queue unavailable url=%s err=%v", req.URL, err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "preview queue is busy or request cancelled",
 			"error_code": "preview_queue_unavailable",
@@ -410,8 +411,8 @@ func PreviewFeishuDocument(c *gin.Context) {
 		})
 		return
 	}
-	log.Printf("[feishu-preview] submit queue acquired url=%s wait=%s", req.URL, time.Since(queueStarted).Round(time.Millisecond))
-	defer releasePrintSubmitQueue()
+	log.Printf("[feishu-preview] preview queue acquired url=%s wait=%s", req.URL, time.Since(queueStarted).Round(time.Millisecond))
+	defer releasePreview()
 
 	client, err := newFeishuClient(cfg)
 	if err != nil {
@@ -447,6 +448,7 @@ func PreviewFeishuDocument(c *gin.Context) {
 
 	c.Header("Content-Type", "application/pdf")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", previewName))
+	releasePreview()
 	c.File(pdfPath)
 }
 

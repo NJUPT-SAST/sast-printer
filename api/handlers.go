@@ -934,9 +934,10 @@ func PreviewConvertedDocument(c *gin.Context) {
 	}
 
 	queueStarted := time.Now()
-	log.Printf("[preview] waiting submit queue filename=%q size=%d", file.Filename, file.Size)
-	if err := acquirePrintSubmitQueue(c.Request.Context()); err != nil {
-		log.Printf("[preview] submit queue unavailable filename=%q err=%v", file.Filename, err)
+	log.Printf("[preview] waiting preview queue filename=%q size=%d", file.Filename, file.Size)
+	releasePreview, err := acquirePreviewQueue(c.Request.Context())
+	if err != nil {
+		log.Printf("[preview] preview queue unavailable filename=%q err=%v", file.Filename, err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "preview queue is busy or request cancelled",
 			"error_code": "preview_queue_unavailable",
@@ -944,8 +945,8 @@ func PreviewConvertedDocument(c *gin.Context) {
 		})
 		return
 	}
-	log.Printf("[preview] submit queue acquired filename=%q wait=%s", file.Filename, time.Since(queueStarted).Round(time.Millisecond))
-	defer releasePrintSubmitQueue()
+	log.Printf("[preview] preview queue acquired filename=%q wait=%s", file.Filename, time.Since(queueStarted).Round(time.Millisecond))
+	defer releasePreview()
 
 	tempPath, cleanupUploaded, sourceHash, err := prepareUploadedSource(c, cfg, file, "goprint-preview")
 	if err != nil {
@@ -983,6 +984,7 @@ func PreviewConvertedDocument(c *gin.Context) {
 	previewName := strings.TrimSuffix(filepath.Base(file.Filename), filepath.Ext(file.Filename)) + ".pdf"
 	c.Header("Content-Type", "application/pdf")
 	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=%q", previewName))
+	releasePreview()
 	c.File(previewPath)
 }
 

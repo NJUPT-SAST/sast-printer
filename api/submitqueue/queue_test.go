@@ -8,15 +8,16 @@ import (
 )
 
 func TestAcquireTimesOut(t *testing.T) {
+	queue := New()
 	select {
 	case <-queue:
-		defer Release()
+		defer queue.Release()
 	default:
 		t.Fatal("queue was unexpectedly empty before test")
 	}
 
 	started := time.Now()
-	err := Acquire(context.Background(), 5*time.Millisecond)
+	err := queue.Acquire(context.Background(), 5*time.Millisecond)
 	if err == nil {
 		t.Fatal("Acquire succeeded while queue was held")
 	}

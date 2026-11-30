@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"goprint/api/pb"
+	"goprint/api/submitqueue"
 	"goprint/config"
 
 	"github.com/go-pdf/fpdf"
@@ -187,6 +188,8 @@ func ConvertImageToPDF(cfg *config.Config, sourcePath string) (string, error) {
 	return outPath, nil
 }
 
+var officeQueue = submitqueue.New()
+
 func ConvertOfficeToPDF(ctx context.Context, cfg *config.Config, sourcePath string) (string, error) {
 	if !cfg.OfficeConversion.Enabled {
 		return "", fmt.Errorf("office conversion is disabled")
@@ -203,6 +206,11 @@ func ConvertOfficeToPDF(ctx context.Context, cfg *config.Config, sourcePath stri
 
 	rpcCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	if err := officeQueue.Acquire(rpcCtx, timeout); err != nil {
+		return "", fmt.Errorf("office conversion queue: %w", err)
+	}
+	defer officeQueue.Release()
 
 	conn, err := grpc.DialContext(rpcCtx, cfg.OfficeConversion.GRPCAddress,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
