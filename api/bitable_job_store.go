@@ -190,7 +190,7 @@ func (s *bitableJobStore) ListTrackableJobs(ctx context.Context) ([]trackableJob
 				continue
 			}
 			switch status {
-			case "pending", "held", "processing", "pending_manual_continue":
+			case "pending", "held", "processing", "stopped", "pending_manual_continue":
 				submittedAt, _ := fieldAsTime(item.Fields[bitableFieldSubmittedAt])
 				out = append(out, trackableJob{
 					JobID:       jobID,
@@ -207,25 +207,6 @@ func (s *bitableJobStore) ListTrackableJobs(ctx context.Context) ([]trackableJob
 		pageToken = *resp.Data.PageToken
 	}
 
-	return out, nil
-}
-
-func (s *bitableJobStore) ListStaleIncompleteJobs(ctx context.Context, cutoff time.Time) ([]trackableJob, error) {
-	jobs, err := s.ListTrackableJobs(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]trackableJob, 0)
-	for _, job := range jobs {
-		if job.SubmittedAt.IsZero() || !job.SubmittedAt.Before(cutoff) {
-			continue
-		}
-		switch normalizedJobStatus(job.Status) {
-		case "pending", "pending_manual_continue":
-			out = append(out, job)
-		}
-	}
 	return out, nil
 }
 

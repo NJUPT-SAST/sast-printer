@@ -31,11 +31,6 @@ var (
 	once       sync.Once
 )
 
-const (
-	staleBitableJobCleanupInterval = 47*time.Minute + 17*time.Second
-	staleBitableJobMaxAge          = 12 * time.Hour
-)
-
 func InitJobStatusPoller(cfg *config.Config) *pendingJobTracker {
 	return initJobStatusPoller(cfg)
 }
@@ -124,15 +119,10 @@ func (t *pendingJobTracker) pollLoop() {
 	statusTicker := time.NewTicker(30 * time.Second) // 检查间隔
 	defer statusTicker.Stop()
 
-	staleTicker := time.NewTicker(staleBitableJobCleanupInterval)
-	defer staleTicker.Stop()
-
 	for {
 		select {
 		case <-statusTicker.C:
 			t.checkPendingJobs()
-		case <-staleTicker.C:
-			t.completeStaleBitableJobs()
 		}
 	}
 }
@@ -184,8 +174,9 @@ func (t *pendingJobTracker) checkPendingJobs() {
 
 		log.Printf("[job-poller] status check %s status=%s", oldStatus, job.Status)
 
-		// 如果任务不再是 pending，更新表格并移除跟踪
-		if job.Status != "pending" && job.Status != "held" && job.Status != "processing" {
+		// CUPS can resume stopped jobs. Only terminal states end tracking.
+		switch job.Status {
+		case "completed", "cancelled", "aborted":
 			if tracked.RecordStatus == "pending_manual_continue" && job.Status == "completed" {
 				log.Printf("[job-poller] manual duplex first pass completed job_id=%s, keep record waiting for continue", jobID)
 				t.removePendingJob(jobID)
@@ -246,40 +237,6 @@ func (t *pendingJobTracker) removePendingJob(jobID string) {
 
 func (t *pendingJobTracker) RemovePendingJob(jobID string) {
 	t.removePendingJob(jobID)
-}
-
-func (t *pendingJobTracker) completeStaleBitableJobs() {
-	if t == nil || t.store == nil {
-		return
-	}
-
-	cutoff := time.Now().Add(-staleBitableJobMaxAge)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	jobs, err := t.store.ListStaleIncompleteJobs(ctx, cutoff)
-	if err != nil {
-		log.Printf("[job-poller] failed to list stale pending bitable jobs: %v", err)
-		return
-	}
-	if len(jobs) == 0 {
-		return
-	}
-
-	for _, job := range jobs {
-		updateCtx, updateCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := t.store.UpdateJobStatus(updateCtx, job.JobID, "completed")
-		updateCancel()
-		if err != nil {
-			log.Printf("[job-poller] failed to complete stale bitable job job_id=%s status=%s submitted_at=%s err=%v",
-				job.JobID, job.Status, job.SubmittedAt.Format(time.RFC3339), err)
-			continue
-		}
-
-		log.Printf("[job-poller] completed stale bitable job job_id=%s status=%s submitted_at=%s",
-			job.JobID, job.Status, job.SubmittedAt.Format(time.RFC3339))
-		t.removePendingJob(job.JobID)
-	}
 }
 
 // GetPendingJobCount 获取正在跟踪的 pending 任务数
