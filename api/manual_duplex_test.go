@@ -1,11 +1,50 @@
 package api
 
 import (
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"goprint/config"
+
+	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 )
+
+func TestBuildOrderedPDFWithForm(t *testing.T) {
+	if _, err := exec.LookPath("pdftocairo"); err != nil {
+		t.Skip("pdftocairo is required to test PDF form rendering")
+	}
+
+	dir := t.TempDir()
+	cfg := testManualDuplexConfig()
+	cfg.Printing.TempDir = dir
+	prevCfg := getConfig()
+	SetConfig(cfg)
+	t.Cleanup(func() { SetConfig(prevCfg) })
+
+	source := filepath.Join(dir, "form.pdf")
+	form, err := pdfcpu.CreateFormDemoXRef()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pdfapi.CreatePDFFile(form, source, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	output := filepath.Join(dir, "print.pdf")
+	if err := buildOrderedPDF(source, output, []string{"1", "1"}); err != nil {
+		t.Fatal(err)
+	}
+	printPDF, err := pdfapi.ReadContextFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if printPDF.PageCount != 2 || printPDF.Form != nil {
+		t.Fatalf("printed PDF has %d pages, interactive form = %t", printPDF.PageCount, printPDF.Form != nil)
+	}
+}
 
 func TestClaimManualDuplexPendingPreventsConcurrentUse(t *testing.T) {
 	prevCfg := getConfig()

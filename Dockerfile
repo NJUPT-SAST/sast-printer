@@ -12,12 +12,12 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/goprint ./main.go
 
-# Using scratch image for minimized size
-FROM scratch
+FROM alpine:3.23
 WORKDIR /app
 
+RUN apk add --no-cache ca-certificates font-liberation font-noto-cjk poppler-data poppler-utils
+
 COPY --from=builder /out/goprint /app/goprint
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY public ./public
 
 EXPOSE 5001

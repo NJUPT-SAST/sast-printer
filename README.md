@@ -30,6 +30,7 @@ GoPrint 是一个基于 Golang 的打印后端服务，通过 CUPS/IPP 与系统
 - Go 1.24+
 - 当前进程用户对 CUPS 有查询/提交任务权限
 - 已提供并配置 `config.yaml`
+- 裸机运行时请安装包含 `pdftocairo` 的 Poppler 工具和中西文字体。GoPrint 在重排含 PDF 表单的文档前会生成用于打印的静态副本。Dockerfile 会安装这些依赖。
 
 ## 快速开始
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"goprint/config"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -492,6 +494,25 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
+
+	pdf, err := pdfapi.ReadContextFile(sourcePath)
+	if err != nil {
+		return err
+	}
+	if pdf.Form != nil {
+		// pdfcpu v0.8.1 can write invalid field references when extracting pages with widgets.
+		originalPath, err := filepath.Abs(sourcePath)
+		if err != nil {
+			return err
+		}
+		sourcePath = filepath.Join(workDir, "print.pdf")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "pdftocairo", "-pdf", "-origpagesizes", originalPath, sourcePath)
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("failed to prepare PDF form for printing: %w", err)
+		}
+	}
 
 	parts := make([]string, 0, len(selectors))
 	for i, selector := range selectors {
