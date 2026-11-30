@@ -116,6 +116,10 @@ func (c *CupsClient) GetPrinters() ([]Printer, error) {
 
 // GetPrinterDetails 获取单个打印机的详细信息
 func (c *CupsClient) GetPrinterDetails(printerID string) (*Printer, error) {
+	return c.GetPrinterDetailsContext(context.Background(), printerID)
+}
+
+func (c *CupsClient) GetPrinterDetailsContext(ctx context.Context, printerID string) (*Printer, error) {
 	log.Printf("Acquiring details for printer %s\n", printerID)
 	client := c.newIPPClient()
 
@@ -129,7 +133,7 @@ func (c *CupsClient) GetPrinterDetails(printerID string) (*Printer, error) {
 		ipp.AttributePrinterStateReasons,
 	}
 
-	printerAttrs, err := client.GetPrinterAttributes(printerID, attributes)
+	printerAttrs, err := client.GetPrinterAttributesContext(ctx, printerID, attributes)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get printer attributes: %w", err)
 	}

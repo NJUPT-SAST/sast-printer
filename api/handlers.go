@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"goprint/api/conversion"
@@ -335,42 +336,30 @@ func ListPrinters(c *gin.Context) {
 	}
 
 	configured := cfg.VisiblePrinters()
-	printers := make([]gin.H, 0, len(configured))
-	for _, printerCfg := range configured {
-		cupsClient, printerName, err := newCupsClientForPrinter(printerCfg)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-
-		printer, err := cupsClient.GetPrinterDetails(printerName)
-		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error":      "Cannot connect to configured printer",
-				"printer_id": printerCfg.ID,
-				"details":    err.Error(),
-			})
-			return
-		}
-
-		printer.ID = printerCfg.ID
-		printers = append(printers, gin.H{
-			"id":                  printer.ID,
-			"name":                printer.Name,
-			"description":         printer.Description,
-			"status":              printer.Status,
-			"model":               printer.Model,
-			"location":            printer.Location,
-			"duplex_mode":         printerCfg.NormalizedDuplexMode(),
-			"reverse":             printerCfg.Reverse,
-			"first_pass":          printerCfg.NormalizedFirstPass(),
-			"pad_to_even":         printerCfg.PadToEvenEnabled(),
-			"reverse_first_pass":  printerCfg.ReverseFirstPass,
-			"reverse_second_pass": printerCfg.ReverseSecondPass,
-			"rotate_second_pass":  printerCfg.RotateSecondPass,
-			"note":                printerCfg.Note,
+	printers := make([]gin.H, len(configured))
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	var queries sync.WaitGroup
+	for index, printerCfg := range configured {
+		queries.Go(func() {
+			printer := &cups.Printer{ID: printerCfg.ID, Name: printerCfg.ID, Status: "unavailable"}
+			client, name, err := newCupsClientForPrinter(printerCfg)
+			if err == nil {
+				printer.Name = name
+				if live, queryErr := client.GetPrinterDetailsContext(ctx, name); queryErr == nil {
+					printer = live
+				} else {
+					err = queryErr
+				}
+			}
+			printer.ID = printerCfg.ID
+			printers[index] = printerResponse(printerCfg, printer)
+			if err != nil {
+				log.Printf("[printers] printer=%s unavailable: %v", printerCfg.ID, err)
+			}
 		})
 	}
+	queries.Wait()
 
 	c.JSON(http.StatusOK, gin.H{
 		"printers": printers,
@@ -410,7 +399,16 @@ func GetPrinterInfo(c *gin.Context) {
 	}
 	printer.ID = printerCfg.ID
 
-	response := gin.H{
+	response := printerResponse(printerCfg, printer)
+	if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID); warning != nil {
+		response["active_job_warning"] = warning
+	}
+
+	c.JSON(http.StatusOK, response)
+}
+
+func printerResponse(printerCfg config.PrinterConfig, printer *cups.Printer) gin.H {
+	return gin.H{
 		"id":                  printer.ID,
 		"name":                printer.Name,
 		"description":         printer.Description,
@@ -426,11 +424,6 @@ func GetPrinterInfo(c *gin.Context) {
 		"rotate_second_pass":  printerCfg.RotateSecondPass,
 		"note":                printerCfg.Note,
 	}
-	if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID); warning != nil {
-		response["active_job_warning"] = warning
-	}
-
-	c.JSON(http.StatusOK, response)
 }
 
 func activeJobWarningForPrinter(ctx context.Context, cfg *config.Config, printerID string) *printerActiveJobWarning {
