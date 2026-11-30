@@ -1,6 +1,8 @@
 package api
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"goprint/config"
@@ -31,5 +33,23 @@ func TestResolveVisiblePrinterRejectsHiddenPrinter(t *testing.T) {
 	}
 	if _, err := resolveVisiblePrinter("hidden"); err == nil {
 		t.Fatal("resolveVisiblePrinter hidden succeeded")
+	}
+}
+
+func TestInitTempDirPreservesExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	old := getConfig()
+	SetConfig(&config.Config{Printing: config.PrintingConfig{TempDir: dir}})
+	t.Cleanup(func() { SetConfig(old) })
+
+	sentinel := filepath.Join(dir, "other-service.pdf")
+	if err := os.WriteFile(sentinel, []byte("preserve"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitTempDir(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "preserve" {
+		t.Fatalf("existing file was lost: %q, %v", data, err)
 	}
 }
