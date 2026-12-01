@@ -113,7 +113,7 @@ docker exec sast-office-converter sh -lc "fc-list | wc -l"
 
 ## GitHub Actions 部署
 
-`main` 的推送依次触发测试、镜像构建和生产部署。新容器通过 `/health` 且镜像 ID 匹配后才视为发布成功。启动失败时会切回先前运行的镜像。手动部署可运行 Deploy workflow，并提供成功的 Build Image run ID。
+`main` 的推送依次触发测试、镜像构建和生产包发布。生产宿主机的 `goprint-ci-deploy.timer` 定时从 GitHub Release `goprint-production` 拉取经过校验的镜像包。部署同时校验容器健康和站点的 `/build-version.txt`，失败时切回先前运行的镜像。可用 `journalctl -u goprint-ci-deploy.service` 查看生产部署结果。手动发布可运行 Publish Production Image workflow，并提供成功的 Build Image run ID。
 
 部署会在服务目录使用服务器现有 Compose 配置以及 `docker-compose.deploy.yml`，并将 GoPrint 镜像固定为 `sast/sast-goprint:current`。单独操作生产 Compose 时也应加载该覆盖文件。
 

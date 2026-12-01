@@ -42,19 +42,23 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Stamp the deployed version
+        env:
+          SOURCE_SHA: ${{ steps.vars.outputs.sha }}
+        run: printf '%s\n' "$SOURCE_SHA" > public/build-version.txt
+
       - name: Build and export image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: false
-          tags: |
-            ${{ env.REGISTRY_PREFIX }}/${{ env.SERVICE_NAME }}:latest
-            ${{ env.REGISTRY_PREFIX }}/${{ env.SERVICE_NAME }}:${{ steps.vars.outputs.sha_short }}
+          tags: ${{ env.REGISTRY_PREFIX }}/${{ env.SERVICE_NAME }}:${{ steps.vars.outputs.sha_short }}
           outputs: type=docker,dest=./${{ env.TAR_FILE_NAME }}
 
       - name: Smoke-test the exported image
         env:
           IMAGE: ${{ env.REGISTRY_PREFIX }}/${{ env.SERVICE_NAME }}:${{ steps.vars.outputs.sha_short }}
+          SOURCE_SHA: ${{ steps.vars.outputs.sha }}
         run: |
           set -euo pipefail
           docker load -i "$TAR_FILE_NAME"
@@ -71,7 +75,8 @@ jobs:
           docker exec goprint-ci pdftocairo -v
           docker exec goprint-ci fc-match 'Noto Sans CJK SC' | grep 'Noto Sans CJK'
           for attempt in {1..15}; do
-            if docker exec goprint-ci wget -q -O /dev/null http://127.0.0.1:5001/health; then
+            if docker exec goprint-ci wget -q -O /dev/null http://127.0.0.1:5001/health &&
+               [[ "$(docker exec goprint-ci wget -q -O - http://127.0.0.1:5001/build-version.txt)" == "$SOURCE_SHA" ]]; then
               exit 0
             fi
             sleep 1

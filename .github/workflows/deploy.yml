@@ -1,8 +1,8 @@
-name: Deploy
+name: Publish Production Image
 
 permissions:
   actions: read
-  contents: read
+  contents: write
 
 on:
   workflow_run:
@@ -70,7 +70,6 @@ jobs:
 
       - name: Validate image metadata
         if: steps.build.outputs.sha != ''
-        id: metadata
         env:
           BUILD_SHA: ${{ steps.build.outputs.sha }}
         run: |
@@ -81,26 +80,19 @@ jobs:
             .image_name == "sast/sast-goprint" and .source_branch == "main" and
             .source_sha == $sha and .image_tag == $tag and .build_run_id == $run
           ' image-metadata.json >/dev/null
-          echo "tag=$expected_tag" >> "$GITHUB_OUTPUT"
 
-      - name: Transfer tested image and deployment files
+      - name: Publish the tested production bundle
         if: steps.build.outputs.sha != ''
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: "new_image.tar,docker-compose.deploy.yml,.github/scripts/deploy-goprint.sh"
-          target: /data/sast-goprint/
-
-      - name: Deploy and verify running image
-        if: steps.build.outputs.sha != ''
-        uses: appleboy/ssh-action@v1.0.3
         env:
-          IMAGE_TAG: ${{ steps.metadata.outputs.tag }}
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: IMAGE_TAG
-          script: bash /data/sast-goprint/.github/scripts/deploy-goprint.sh
+          BUILD_SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          set -euo pipefail
+          release=goprint-production
+          bundle="$RUNNER_TEMP/goprint-deployment.tar"
+          tar -cf "$bundle" new_image.tar image-metadata.json docker-compose.deploy.yml .github/scripts/deploy-goprint.sh
+          if ! gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$release" --repo "$GITHUB_REPOSITORY" --target "$BUILD_SHA" \
+              --title "GoPrint production delivery" --notes "Tested GoPrint image for the production deployment service." --prerelease
+          fi
+          gh release upload "$release" "$bundle" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "Production bundle published for $BUILD_SHA. The production deploy service verifies the public endpoint."

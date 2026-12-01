@@ -327,6 +327,8 @@ func ensureCachedConvertedPDF(ctx context.Context, cfg *config.Config, sourcePat
 	return cachedPDFPath, nil
 }
 
+const printerQueryTimeout = 5 * time.Second
+
 // ListPrinters 列出所有可用打印机
 func ListPrinters(c *gin.Context) {
 	cfg, err := requireConfig()
@@ -337,7 +339,7 @@ func ListPrinters(c *gin.Context) {
 
 	configured := cfg.VisiblePrinters()
 	printers := make([]gin.H, len(configured))
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), printerQueryTimeout)
 	defer cancel()
 	var queries sync.WaitGroup
 	for index, printerCfg := range configured {
@@ -388,7 +390,9 @@ func GetPrinterInfo(c *gin.Context) {
 		return
 	}
 
-	printer, err := cupsClient.GetPrinterDetails(printerName)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), printerQueryTimeout)
+	defer cancel()
+	printer, err := cupsClient.GetPrinterDetailsContext(ctx, printerName)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error":      "Printer not found or CUPS service unavailable",
@@ -400,11 +404,30 @@ func GetPrinterInfo(c *gin.Context) {
 	printer.ID = printerCfg.ID
 
 	response := printerResponse(printerCfg, printer)
-	if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID); warning != nil {
-		response["active_job_warning"] = warning
+	if c.Query("include_active_job_warning") != "false" {
+		if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID); warning != nil {
+			response["active_job_warning"] = warning
+		}
 	}
 
 	c.JSON(http.StatusOK, response)
+}
+
+// GetPrinterActiveJobWarning returns the warning independently of the CUPS lookup.
+func GetPrinterActiveJobWarning(c *gin.Context) {
+	cfg, err := requireConfig()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	printerID := c.Param("id")
+	if _, err := resolveVisiblePrinter(printerID); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error(), "printer_id": printerID})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"active_job_warning": activeJobWarningForPrinter(c.Request.Context(), cfg, printerID),
+	})
 }
 
 func printerResponse(printerCfg config.PrinterConfig, printer *cups.Printer) gin.H {

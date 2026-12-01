@@ -47,6 +47,7 @@ func SetupRouter() *gin.Engine {
 	{
 		printers.GET("", ListPrinters)       // 列出所有打印机
 		printers.GET("/:id", GetPrinterInfo) // 获取打印机信息
+		printers.GET("/:id/active-job-warning", GetPrinterActiveJobWarning)
 	}
 
 	// 打印任务相关接口
