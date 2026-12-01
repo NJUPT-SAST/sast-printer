@@ -40,7 +40,7 @@ jobs:
 
       - name: Check shell scripts
         run: |
-          for script in office_converter/docker-entrypoint.sh office_converter/run.sh .github/scripts/deploy-goprint.sh; do
+          for script in deploy.sh office_converter/docker-entrypoint.sh office_converter/run.sh .github/scripts/deploy-goprint.sh; do
             bash -n "$script"
           done
 
