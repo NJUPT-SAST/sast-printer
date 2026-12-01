@@ -113,7 +113,9 @@ docker exec sast-office-converter sh -lc "fc-list | wc -l"
 
 ## GitHub Actions 部署
 
-`main` 的推送依次触发测试、镜像构建和生产包发布。生产宿主机的 `goprint-ci-deploy.timer` 定时从 GitHub Release `goprint-production` 拉取经过校验的镜像包。部署同时校验容器健康和站点的 `/build-version.txt`，失败时切回先前运行的镜像。可用 `journalctl -u goprint-ci-deploy.service` 查看生产部署结果。手动发布可运行 Publish Production Image workflow，并提供成功的 Build Image run ID。
+`main` 的推送依次触发测试、镜像构建和生产部署。Deploy 从 GitHub Actions 通过 SCP 传输通过测试的镜像，再通过 SSH 更新生产容器。部署同时校验容器健康和站点的 `/build-version.txt`，失败时切回先前运行的镜像。生产部署日志保存在服务目录的 `.ci-deploy-last.log`。也可在 Deploy 中提供成功的 Build Image run ID，以重新部署已有镜像。
+
+Deploy 使用 `PRODUCTION_SSH_HOST`、`PRODUCTION_SSH_PORT`（默认 22）、`PRODUCTION_SSH_USER`（默认 `sast`）、`PRODUCTION_SSH_PRIVATE_KEY`（默认复用 `SSH_PRIVATE_KEY`）和 `PRODUCTION_SSH_KNOWN_HOSTS`。SSH 入口须能从 GitHub Actions 访问，`known_hosts` 条目使用 `goprint-production` 作为主机别名。
 
 部署会在服务目录使用服务器现有 Compose 配置以及 `docker-compose.deploy.yml`，并将 GoPrint 镜像固定为 `sast/sast-goprint:current`。单独操作生产 Compose 时也应加载该覆盖文件。
 
