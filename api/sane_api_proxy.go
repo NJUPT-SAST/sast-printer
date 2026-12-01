@@ -43,6 +43,8 @@ func SaneAPIProxy() gin.HandlerFunc {
 			proxyReq.Out.Header.Set("X-Forwarded-Prefix", "/sane-api")
 		}
 		proxy.ModifyResponse = func(resp *http.Response) error {
+			// Keep GoPrint's diagnostic ID authoritative for proxy errors.
+			resp.Header.Del(requestIDHeader)
 			location := strings.TrimSpace(resp.Header.Get("Location"))
 			if location == "" {
 				return nil

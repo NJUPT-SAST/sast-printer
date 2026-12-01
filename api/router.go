@@ -11,7 +11,8 @@ import (
 
 // SetupRouter 配置API路由
 func SetupRouter() *gin.Engine {
-	router := gin.Default()
+	router := gin.New()
+	router.Use(requestLog(), gin.Recovery())
 	router.Use(IPRateLimit())
 
 	// Setup session middleware
