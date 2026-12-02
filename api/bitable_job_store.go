@@ -666,17 +666,17 @@ func fieldAsBool(v interface{}) bool {
 	}
 }
 
-// UpdateJobStatus 根据 job_id 更新任务状态
-func (s *bitableJobStore) UpdateJobStatus(ctx context.Context, jobID string, newStatus string) error {
+// UpdateJobStatus 根据 printer_id 和 job_id 更新任务状态
+func (s *bitableJobStore) UpdateJobStatus(ctx context.Context, printerID, jobID, newStatus string) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	return s.updateJobFields(ctx, jobID, map[string]interface{}{
+	return s.updateJobFields(ctx, printerID, jobID, map[string]interface{}{
 		bitableFieldStatus: newStatus,
 	})
 }
 
-func (s *bitableJobStore) UpdateManualDuplexContinued(ctx context.Context, initialJobID string, continuedJobID string) error {
+func (s *bitableJobStore) UpdateManualDuplexContinued(ctx context.Context, printerID, initialJobID, continuedJobID string) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
@@ -685,14 +685,14 @@ func (s *bitableJobStore) UpdateManualDuplexContinued(ctx context.Context, initi
 		return fmt.Errorf("continued job_id is required")
 	}
 
-	return s.updateJobFields(ctx, initialJobID, map[string]interface{}{
+	return s.updateJobFields(ctx, printerID, initialJobID, map[string]interface{}{
 		bitableFieldJobID:      continuedJobID,
 		bitableFieldStatus:     "pending",
 		bitableFieldDuplexHook: "",
 	})
 }
 
-func (s *bitableJobStore) UpdateManualDuplexExpireAt(ctx context.Context, jobID string, expiresAt time.Time) error {
+func (s *bitableJobStore) UpdateManualDuplexExpireAt(ctx context.Context, printerID, jobID string, expiresAt time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
@@ -700,13 +700,13 @@ func (s *bitableJobStore) UpdateManualDuplexExpireAt(ctx context.Context, jobID 
 		return fmt.Errorf("duplex expire_at is required")
 	}
 
-	return s.updateJobFields(ctx, jobID, map[string]interface{}{
+	return s.updateJobFields(ctx, printerID, jobID, map[string]interface{}{
 		bitableFieldDuplexExpireAt: bitableDateTimeValue(expiresAt),
 	})
 }
 
-func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fields map[string]interface{}) error {
-	recordID, err := s.findRecordIDByJobID(ctx, jobID)
+func (s *bitableJobStore) updateJobFields(ctx context.Context, printerID, jobID string, fields map[string]interface{}) error {
+	recordID, err := s.findRecordIDByJobID(ctx, printerID, jobID)
 	if err != nil {
 		return err
 	}
@@ -765,29 +765,38 @@ func (s *bitableJobStore) updateJobFields(ctx context.Context, jobID string, fie
 	return fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
 }
 
-func (s *bitableJobStore) findRecordIDByJobID(ctx context.Context, jobID string) (string, error) {
+func (s *bitableJobStore) findRecordIDByJobID(ctx context.Context, printerID, jobID string) (string, error) {
 	jobID = strings.TrimSpace(jobID)
+	printerID = strings.TrimSpace(printerID)
+	conditions := []*larkbitable.Condition{bitableCondition(bitableFieldJobID, "is", jobID)}
+	if printerID != "" {
+		conditions = append(conditions, bitableCondition(bitableFieldPrinterID, "is", printerID))
+	}
 	var recordID string
 	ambiguous := false
-	err := s.searchJobs(ctx, []*larkbitable.Condition{bitableCondition(bitableFieldJobID, "is", jobID)}, nil,
+	err := s.searchJobs(ctx, conditions, nil,
 		func(item *larkbitable.AppTableRecord) bool {
-			if item.RecordId != nil && *item.RecordId != "" && fieldAsString(item.Fields[bitableFieldJobID]) == jobID {
-				if recordID != "" && recordID != *item.RecordId {
-					ambiguous = true
-					return false
-				}
-				recordID = *item.RecordId
+			if item.RecordId == nil || *item.RecordId == "" || fieldAsString(item.Fields[bitableFieldJobID]) != jobID {
+				return true
 			}
+			if printerID != "" && strings.TrimSpace(fieldAsString(item.Fields[bitableFieldPrinterID])) != printerID {
+				return true
+			}
+			if recordID != "" && recordID != *item.RecordId {
+				ambiguous = true
+				return false
+			}
+			recordID = *item.RecordId
 			return true
 		})
 	if err != nil {
 		return "", err
 	}
 	if ambiguous {
-		return "", fmt.Errorf("job ID matches multiple bitable records: %s", jobID)
+		return "", fmt.Errorf("job ID matches multiple bitable records: printer=%s job_id=%s", printerID, jobID)
 	}
 	if recordID == "" {
-		return "", fmt.Errorf("job ID not found in bitable: %s", jobID)
+		return "", fmt.Errorf("job ID not found in bitable: printer=%s job_id=%s", printerID, jobID)
 	}
 	return recordID, nil
 }

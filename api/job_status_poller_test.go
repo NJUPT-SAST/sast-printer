@@ -64,6 +64,7 @@ func TestJobPollerCompletesOrphanPendingJobWhenCUPSReturnsNotFound(t *testing.T)
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/records/search"):
 					body = `{"code":0,"data":{"has_more":false,"items":[
+						{"record_id":"rec_42_other","fields":{"job_id":[{"text":"42","type":"text"}],"printer_id":[{"text":"queue-b","type":"text"}],"status":[{"text":"completed","type":"text"}]}},
 						{"record_id":"rec_42","fields":{"job_id":[{"text":"42","type":"text"}],"printer_id":[{"text":"queue-a","type":"text"}],"status":[{"text":"pending","type":"text"}]}}
 					]}}`
 				case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/records/"):

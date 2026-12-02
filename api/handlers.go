@@ -62,7 +62,7 @@ func persistPrintJobToBitable(c *gin.Context, cfg *config.Config, record printJo
 	}
 }
 
-func syncManualDuplexExpireAtToBitable(jobID string, expiresAt time.Time) {
+func syncManualDuplexExpireAtToBitable(printerID, jobID string, expiresAt time.Time) {
 	cfg, err := requireConfig()
 	if err != nil {
 		log.Printf("[manual-duplex] skip bitable expire sync job_id=%s err=%v", jobID, err)
@@ -75,7 +75,7 @@ func syncManualDuplexExpireAtToBitable(jobID string, expiresAt time.Time) {
 		return
 	}
 
-	if err := store.UpdateManualDuplexExpireAt(context.Background(), jobID, expiresAt); err != nil {
+	if err := store.UpdateManualDuplexExpireAt(context.Background(), printerID, jobID, expiresAt); err != nil {
 		log.Printf("[manual-duplex] failed to sync bitable expire_at job_id=%s expire_at=%s err=%v", jobID, expiresAt.Format(time.RFC3339), err)
 	}
 }
@@ -1062,7 +1062,7 @@ func ContinueManualDuplexPrint(c *gin.Context) {
 	if cfgErr == nil {
 		go func() {
 			if store, storeErr := newBitableJobStore(cfg); storeErr == nil {
-				if err := store.UpdateManualDuplexContinued(context.Background(), pending.JobID, jobID); err != nil {
+				if err := store.UpdateManualDuplexContinued(context.Background(), pending.PrinterID, pending.JobID, jobID); err != nil {
 					log.Printf("[manual-duplex] failed to update continued job in bitable initial_job_id=%s continued_job_id=%s err=%v", pending.JobID, jobID, err)
 				}
 			} else {
@@ -1100,7 +1100,7 @@ func ExtendManualDuplexPrint(c *gin.Context) {
 		return
 	}
 
-	syncManualDuplexExpireAtToBitable(pending.JobID, pending.ExpiresAt)
+	syncManualDuplexExpireAtToBitable(pending.PrinterID, pending.JobID, pending.ExpiresAt)
 
 	c.JSON(http.StatusOK, gin.H{
 		"printer":                    pending.PrinterID,
@@ -1151,7 +1151,7 @@ func CancelManualDuplexPrint(c *gin.Context) {
 			return
 		}
 		if pending.JobID != "" {
-			if err := store.UpdateJobStatus(context.Background(), pending.JobID, "cancelled"); err != nil {
+			if err := store.UpdateJobStatus(context.Background(), pending.PrinterID, pending.JobID, "cancelled"); err != nil {
 				log.Printf("[manual-duplex] failed to mark job cancelled in bitable job_id=%s err=%v", pending.JobID, err)
 			}
 		}

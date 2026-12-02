@@ -963,7 +963,7 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 	_ = os.Remove(pending.RemainingFilePath)
 	deleteManualDuplexPending(token)
 
-	if err := updateBotManualDuplexContinued(cfg, pending.JobID, jobID); err != nil {
+	if err := updateBotManualDuplexContinued(cfg, pending.PrinterID, pending.JobID, jobID); err != nil {
 		log.Printf("[bot] bitable manual duplex continue update failed initial_job_id=%s continued_job_id=%s err=%v", pending.JobID, jobID, err)
 	}
 	if tracker := initJobStatusPoller(cfg); tracker != nil {
@@ -985,7 +985,7 @@ func handleBotDuplexCancel(cfg *config.Config, values map[string]interface{}, op
 		return
 	}
 	if pending.JobID != "" {
-		if err := updateBotJobStatus(cfg, pending.JobID, "cancelled"); err != nil {
+		if err := updateBotJobStatus(cfg, pending.PrinterID, pending.JobID, "cancelled"); err != nil {
 			log.Printf("[bot] bitable manual duplex cancel update failed job_id=%s err=%v", pending.JobID, err)
 		}
 		if tracker := initJobStatusPoller(cfg); tracker != nil {
@@ -997,18 +997,18 @@ func handleBotDuplexCancel(cfg *config.Config, values map[string]interface{}, op
 	log.Printf("[bot] manual duplex cancelled: token=%s", token)
 }
 
-func updateBotManualDuplexContinued(cfg *config.Config, initialJobID, continuedJobID string) error {
+func updateBotManualDuplexContinued(cfg *config.Config, printerID, initialJobID, continuedJobID string) error {
 	store, err := newBitableJobStore(cfg)
 	if err != nil {
 		return err
 	}
-	return store.UpdateManualDuplexContinued(context.Background(), initialJobID, continuedJobID)
+	return store.UpdateManualDuplexContinued(context.Background(), printerID, initialJobID, continuedJobID)
 }
 
-func updateBotJobStatus(cfg *config.Config, jobID, status string) error {
+func updateBotJobStatus(cfg *config.Config, printerID, jobID, status string) error {
 	store, err := newBitableJobStore(cfg)
 	if err != nil {
 		return err
 	}
-	return store.UpdateJobStatus(context.Background(), jobID, status)
+	return store.UpdateJobStatus(context.Background(), printerID, jobID, status)
 }

@@ -173,7 +173,7 @@ func (t *pendingJobTracker) checkPendingJobs() {
 					continue
 				}
 				log.Printf("[job-poller] job no longer exists in CUPS, marking completed job_id=%s err=%v", jobID, err)
-				if t.updateBitableJobStatus(jobID, "completed") {
+				if t.updateBitableJobStatus(tracked.PrinterID, jobID, "completed") {
 					t.removePendingJob(jobID)
 				}
 				continue
@@ -199,7 +199,7 @@ func (t *pendingJobTracker) checkPendingJobs() {
 			}
 
 			log.Printf("[job-poller] job completed job_id=%s old_status=pending new_status=%s", jobID, job.Status)
-			if !t.updateBitableJobStatus(jobID, job.Status) {
+			if !t.updateBitableJobStatus(tracked.PrinterID, jobID, job.Status) {
 				continue
 			}
 			t.removePendingJob(jobID)
@@ -212,10 +212,10 @@ func isCUPSJobNotFoundError(err error) bool {
 	return errors.As(err, &ippErr) && ippErr.Status == ipp.StatusErrorNotFound
 }
 
-func (t *pendingJobTracker) updateBitableJobStatus(jobID, status string) bool {
+func (t *pendingJobTracker) updateBitableJobStatus(printerID, jobID, status string) bool {
 	for attempt := 1; attempt <= 3; attempt++ {
 		updateCtx, updateCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := t.store.UpdateJobStatus(updateCtx, jobID, status)
+		err := t.store.UpdateJobStatus(updateCtx, printerID, jobID, status)
 		updateCancel()
 
 		if err == nil {
