@@ -661,7 +661,7 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 	}
 
 	if !confirmed && !strings.EqualFold(cardStr(values, "confirmed"), "true") {
-		if warning := activeJobWarningForPrinter(context.Background(), cfg, printerID); warning != nil {
+		if warning := activeJobWarningForPrinter(context.Background(), cfg, printerID, openID); warning != nil {
 			card, err := buildPrintConflictCard(sessionID, printConflictCardState{
 				Warning:        warning,
 				PrinterID:      printerID,

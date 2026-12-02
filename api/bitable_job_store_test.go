@@ -121,3 +121,43 @@ func TestBitableDateTimeValueRoundTripsThroughFieldAsTime(t *testing.T) {
 		t.Fatalf("fieldAsTime(bitableDateTimeValue) = %s, want %s", got, want)
 	}
 }
+
+func TestFieldAsStringUnwrapsBitableSearchRichText(t *testing.T) {
+	tests := []struct {
+		name string
+		in   interface{}
+		want string
+	}{
+		{
+			name: "plain string",
+			in:   " pending ",
+			want: "pending",
+		},
+		{
+			name: "search api single text segment",
+			in:   []interface{}{map[string]interface{}{"text": "15918", "type": "text"}},
+			want: "15918",
+		},
+		{
+			name: "search api multi segment",
+			in: []interface{}{
+				map[string]interface{}{"text": "report ", "type": "text"},
+				map[string]interface{}{"text": "final.pdf", "type": "text"},
+			},
+			want: "report final.pdf",
+		},
+		{
+			name: "single segment map",
+			in:   map[string]interface{}{"text": "sast-printer", "type": "text"},
+			want: "sast-printer",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := fieldAsString(tt.in); got != tt.want {
+				t.Fatalf("fieldAsString(%#v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

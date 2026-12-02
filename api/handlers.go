@@ -405,7 +405,11 @@ func GetPrinterInfo(c *gin.Context) {
 
 	response := printerResponse(printerCfg, printer)
 	if c.Query("include_active_job_warning") != "false" {
-		if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID); warning != nil {
+		excludeOpenID := ""
+		if user, ok := currentAuthUser(c); ok {
+			excludeOpenID = user.OpenID
+		}
+		if warning := activeJobWarningForPrinter(c.Request.Context(), cfg, printerID, excludeOpenID); warning != nil {
 			response["active_job_warning"] = warning
 		}
 	}
@@ -425,8 +429,12 @@ func GetPrinterActiveJobWarning(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error(), "printer_id": printerID})
 		return
 	}
+	excludeOpenID := ""
+	if user, ok := currentAuthUser(c); ok {
+		excludeOpenID = user.OpenID
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"active_job_warning": activeJobWarningForPrinter(c.Request.Context(), cfg, printerID),
+		"active_job_warning": activeJobWarningForPrinter(c.Request.Context(), cfg, printerID, excludeOpenID),
 	})
 }
 
@@ -449,7 +457,7 @@ func printerResponse(printerCfg config.PrinterConfig, printer *cups.Printer) gin
 	}
 }
 
-func activeJobWarningForPrinter(ctx context.Context, cfg *config.Config, printerID string) *printerActiveJobWarning {
+func activeJobWarningForPrinter(ctx context.Context, cfg *config.Config, printerID string, excludeOpenID string) *printerActiveJobWarning {
 	if cfg == nil || !cfg.JobStore.Enabled {
 		return nil
 	}
@@ -458,7 +466,7 @@ func activeJobWarningForPrinter(ctx context.Context, cfg *config.Config, printer
 		log.Printf("[printer] skip active job warning printer=%s err=%v", printerID, err)
 		return nil
 	}
-	warning, err := store.ActiveWarningForPrinter(ctx, printerID, time.Now())
+	warning, err := store.ActiveWarningForPrinter(ctx, printerID, excludeOpenID, time.Now())
 	if err != nil {
 		log.Printf("[printer] active job warning query failed printer=%s err=%v", printerID, err)
 		return nil

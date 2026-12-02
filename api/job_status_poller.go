@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"goprint/config"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	ipp "github.com/phin1x/go-ipp"
 )
 
 // pendingJobTracker 跟踪所有 pending 的任务
@@ -163,6 +166,18 @@ func (t *pendingJobTracker) checkPendingJobs() {
 
 		job, err := cupsClient.GetPrintJobDetails(cupsJobID)
 		if err != nil {
+			if isCUPSJobNotFoundError(err) {
+				if tracked.RecordStatus == "pending_manual_continue" {
+					log.Printf("[job-poller] manual duplex first pass purged from CUPS job_id=%s, stop tracking", jobID)
+					t.removePendingJob(jobID)
+					continue
+				}
+				log.Printf("[job-poller] job no longer exists in CUPS, marking completed job_id=%s err=%v", jobID, err)
+				if t.updateBitableJobStatus(jobID, "completed") {
+					t.removePendingJob(jobID)
+				}
+				continue
+			}
 			log.Printf("[job-poller] failed to get job details job_id=%s err=%v", jobID, err)
 			continue
 		}
@@ -184,40 +199,40 @@ func (t *pendingJobTracker) checkPendingJobs() {
 			}
 
 			log.Printf("[job-poller] job completed job_id=%s old_status=pending new_status=%s", jobID, job.Status)
-
-			// 重试更新状态
-			updateSucceeded := false
-			for attempt := 1; attempt <= 3; attempt++ {
-				updateCtx, updateCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				err := t.store.UpdateJobStatus(updateCtx, jobID, job.Status)
-				updateCancel()
-
-				if err != nil {
-					log.Printf("[job-poller] update attempt %d/3 failed job_id=%s err=%v", attempt, jobID, err)
-					if attempt < 3 {
-						time.Sleep(time.Duration(attempt) * time.Second)
-						continue
-					}
-				} else {
-					if attempt > 1 {
-						log.Printf("[job-poller] updated job status after retry job_id=%s status=%s attempts=%d", jobID, job.Status, attempt)
-					} else {
-						log.Printf("[job-poller] updated job status in bitable job_id=%s status=%s", jobID, job.Status)
-					}
-					updateSucceeded = true
-					break
-				}
-			}
-
-			if !updateSucceeded {
-				log.Printf("[job-poller] failed to update job status after 3 attempts, keeping in tracker job_id=%s", jobID)
-				// 不从跟踪列表移除，下次继续尝试
+			if !t.updateBitableJobStatus(jobID, job.Status) {
 				continue
 			}
-
 			t.removePendingJob(jobID)
 		}
 	}
+}
+
+func isCUPSJobNotFoundError(err error) bool {
+	var ippErr ipp.IPPError
+	return errors.As(err, &ippErr) && ippErr.Status == ipp.StatusErrorNotFound
+}
+
+func (t *pendingJobTracker) updateBitableJobStatus(jobID, status string) bool {
+	for attempt := 1; attempt <= 3; attempt++ {
+		updateCtx, updateCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := t.store.UpdateJobStatus(updateCtx, jobID, status)
+		updateCancel()
+
+		if err == nil {
+			if attempt > 1 {
+				log.Printf("[job-poller] updated job status after retry job_id=%s status=%s attempts=%d", jobID, status, attempt)
+			} else {
+				log.Printf("[job-poller] updated job status in bitable job_id=%s status=%s", jobID, status)
+			}
+			return true
+		}
+		log.Printf("[job-poller] update attempt %d/3 failed job_id=%s err=%v", attempt, jobID, err)
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+	}
+	log.Printf("[job-poller] failed to update job status after 3 attempts, keeping in tracker job_id=%s", jobID)
+	return false
 }
 
 // removePendingJob 移除对 pending 任务的跟踪

@@ -170,7 +170,7 @@ func (s *bitableJobStore) ListTrackableJobs(ctx context.Context) ([]trackableJob
 	return jobs, err
 }
 
-func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID string, now time.Time) (*printerActiveJobWarning, error) {
+func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID string, excludeOpenID string, now time.Time) (*printerActiveJobWarning, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
@@ -178,6 +178,7 @@ func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID
 	if printerID == "" {
 		return nil, fmt.Errorf("printer_id is required")
 	}
+	excludeOpenID = strings.TrimSpace(excludeOpenID)
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -189,6 +190,9 @@ func (s *bitableJobStore) ActiveWarningForPrinter(ctx context.Context, printerID
 		[]string{"pending", "pending_manual_continue", "pending-manual-continue"}, func(item *larkbitable.AppTableRecord) {
 			fields := item.Fields
 			if strings.TrimSpace(fieldAsString(fields[bitableFieldPrinterID])) != printerID {
+				return
+			}
+			if excludeOpenID != "" && isOwnedByUser(fields, feishuUserInfo{OpenID: excludeOpenID}) {
 				return
 			}
 			switch normalizedJobStatus(fieldAsString(fields[bitableFieldStatus])) {
@@ -589,9 +593,49 @@ func fieldAsString(v interface{}) string {
 		return strconv.Itoa(val)
 	case int64:
 		return strconv.FormatInt(val, 10)
+	case []interface{}:
+		return joinRichTextSegments(val)
+	case []map[string]interface{}:
+		var b strings.Builder
+		for _, seg := range val {
+			if text, ok := seg["text"].(string); ok {
+				b.WriteString(text)
+			}
+		}
+		return strings.TrimSpace(b.String())
+	case []map[string]string:
+		var b strings.Builder
+		for _, seg := range val {
+			b.WriteString(seg["text"])
+		}
+		return strings.TrimSpace(b.String())
+	case map[string]interface{}:
+		if text, ok := val["text"].(string); ok {
+			return strings.TrimSpace(text)
+		}
+		return ""
+	case map[string]string:
+		return strings.TrimSpace(val["text"])
 	default:
 		return ""
 	}
+}
+
+func joinRichTextSegments(items []interface{}) string {
+	var b strings.Builder
+	for _, item := range items {
+		switch seg := item.(type) {
+		case map[string]interface{}:
+			if text, ok := seg["text"].(string); ok {
+				b.WriteString(text)
+			}
+		case map[string]string:
+			b.WriteString(seg["text"])
+		case string:
+			b.WriteString(seg)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func fieldAsInt(v interface{}) int {
