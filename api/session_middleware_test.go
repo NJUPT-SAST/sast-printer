@@ -11,7 +11,6 @@ import (
 
 	"goprint/config"
 
-	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
 
@@ -168,6 +167,8 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 	t.Cleanup(func() { http.DefaultClient = oldClient })
 	refreshCalls := 0
 	outage := false
+	rejectAccess := false
+	rejectRefresh := false
 	http.DefaultClient = &http.Client{Transport: sessionTestTransport(func(r *http.Request) (*http.Response, error) {
 		status := http.StatusOK
 		body := `{"code":0,"data":{"open_id":"ou_browser"}}`
@@ -184,6 +185,13 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 				body = `{"code":0,"access_token":"first","refresh_token":"old-refresh","expires_in":900}`
 			} else {
 				refreshCalls++
+				if rejectRefresh {
+					if fields["refresh_token"] != "rotated" {
+						t.Fatal("expected the rotated refresh token")
+					}
+					body = `{"code":99991669,"msg":"Invalid user refresh token"}`
+					break
+				}
 				if fields["refresh_token"] != "old-refresh" {
 					t.Fatal("wrong refresh token")
 				}
@@ -192,6 +200,8 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 		case "/user":
 			if outage {
 				status = http.StatusServiceUnavailable
+			} else if rejectAccess {
+				body = `{"code":99991668,"msg":"Invalid user access token"}`
 			}
 		default:
 			t.Fatalf("unexpected upstream path %s", r.URL.Path)
@@ -211,15 +221,6 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 	r.GET("/protected", SessionAuthRequired(), func(c *gin.Context) {
 		c.String(http.StatusOK, c.GetString("auth_token"))
 	})
-	r.POST("/expire-test-cookie", func(c *gin.Context) {
-		session := sessions.Default(c)
-		session.Set(sessionKeyAccessExpires, time.Now().Add(-time.Minute).Unix())
-		if err := session.Save(); err != nil {
-			t.Fatal(err)
-		}
-		c.Status(http.StatusNoContent)
-	})
-
 	request := func(method, route, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, route, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -240,9 +241,10 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 	}
 
 	original := cookieFrom(request(http.MethodPost, "/login", `{"code":"login","redirect_uri":"https://app.test/callback","code_verifier":"proof"}`, nil), http.StatusOK)
-	expired := cookieFrom(request(http.MethodPost, "/expire-test-cookie", "", original), http.StatusNoContent)
-	rotated := cookieFrom(request(http.MethodGet, "/session", "", expired), http.StatusOK)
-	late := request(http.MethodGet, "/protected", "", expired)
+	clearFeishuTokenCacheForTest("first")
+	rejectAccess = true
+	rotated := cookieFrom(request(http.MethodGet, "/session", "", original), http.StatusOK)
+	late := request(http.MethodGet, "/protected", "", original)
 	if late.Code != http.StatusOK || late.Body.String() != "new" || refreshCalls != 1 {
 		t.Fatalf("old cookie after refresh: status=%d refresh attempts=%d", late.Code, refreshCalls)
 	}
@@ -254,5 +256,14 @@ func TestBrowserSessionRefreshAndOutage(t *testing.T) {
 	}
 	if response := request(http.MethodGet, "/protected", "", rotated); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("outage should stop protected requests: %d %s", response.Code, response.Body)
+	}
+
+	outage = false
+	rejectRefresh = true
+	for _, route := range []string{"/session", "/protected"} {
+		expired := cookieFrom(request(http.MethodGet, route, "", rotated), http.StatusUnauthorized)
+		if expired.Name != sessionName || expired.Path != "/" || expired.MaxAge >= 0 {
+			t.Fatalf("%s should delete the expired session cookie", route)
+		}
 	}
 }

@@ -104,7 +104,7 @@ func feishuUserTokenRejected(status, code int, message string) bool {
 	switch code {
 	case 99991663, 99991664: // invalid tenant or app access token
 		return false
-	case 99991671: // invalid access token, as identified by the Feishu SDK
+	case 99991668, 99991671: // invalid user access token or invalid access token
 		return true
 	}
 	if status == http.StatusUnauthorized {

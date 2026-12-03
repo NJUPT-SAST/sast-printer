@@ -33,8 +33,7 @@ func browserOAuthTokens(ctx context.Context, cfg *config.Config, fields map[stri
 	if err != nil {
 		return feishuSessionTokens{}, err
 	}
-	if status == http.StatusUnauthorized || response.Error == "invalid_grant" ||
-		(response.Code == 20026 || response.Code == 20037 || response.Code == 20073) {
+	if status == http.StatusUnauthorized || response.Error == "invalid_grant" || feishuRefreshTokenRejected(response.Code) {
 		return feishuSessionTokens{}, errSessionExpired
 	}
 	if status/100 != 2 || response.Code != 0 || response.Error != "" || response.AccessToken == "" {
@@ -59,7 +58,7 @@ func requestFeishuRefresh(ctx context.Context, cfg *config.Config, refresh strin
 		t := resp.Data
 		return feishuSessionTokens{t.AccessToken, t.RefreshToken, t.ExpiresIn, t.RefreshExpiresIn}, nil
 	}
-	if resp != nil && (resp.Code == 20026 || resp.Code == 20037 || resp.Code == 20073 ||
+	if resp != nil && (feishuRefreshTokenRejected(resp.Code) ||
 		(resp.ApiResp != nil && resp.StatusCode == http.StatusUnauthorized)) {
 		return feishuSessionTokens{}, errSessionExpired
 	}
@@ -67,6 +66,15 @@ func requestFeishuRefresh(ctx context.Context, cfg *config.Config, refresh strin
 		return feishuSessionTokens{}, fmt.Errorf("empty Feishu refresh response")
 	}
 	return feishuSessionTokens{}, fmt.Errorf("Feishu refresh failed (code %d)", resp.Code)
+}
+
+func feishuRefreshTokenRejected(code int) bool {
+	switch code {
+	case 20026, 20037, 20073, 99991669: // invalid or expired refresh token
+		return true
+	default:
+		return false
+	}
 }
 
 func feishuAuthRequest(ctx context.Context, cfg *config.Config, method, url, token string, body io.Reader, response any) (int, error) {

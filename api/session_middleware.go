@@ -42,15 +42,19 @@ func SetupSessionMiddleware(cfg *config.Config) gin.HandlerFunc {
 	hashKey, blockKey := sessionCookieKeys(cfg)
 	store := cookie.NewStore(hashKey, blockKey)
 
-	store.Options(sessions.Options{
+	store.Options(sessionCookieOptions(cfg, sessionMaxAge(cfg)))
+
+	return sessions.Sessions(sessionName, store)
+}
+
+func sessionCookieOptions(cfg *config.Config, maxAge int) sessions.Options {
+	return sessions.Options{
 		Path:     "/",
-		MaxAge:   sessionMaxAge(cfg),
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   sessionCookieSecure(cfg),
 		SameSite: http.SameSiteLaxMode,
-	})
-
-	return sessions.Sessions(sessionName, store)
+	}
 }
 
 func sessionCookieKeys(cfg *config.Config) ([]byte, []byte) {
@@ -264,6 +268,7 @@ func refreshFeishuSession(ctx context.Context, cfg *config.Config, token string,
 func ClearSession(c *gin.Context) {
 	session := sessions.Default(c)
 	session.Clear()
+	session.Options(sessionCookieOptions(getConfig(), -1))
 	if err := session.Save(); err != nil {
 		log.Printf("[auth][session] failed to clear cookie: %v", err)
 	}
