@@ -32,10 +32,13 @@ func TestBuildOrderedPDFWithForm(t *testing.T) {
 	formJSON := filepath.Join(dir, "form.json")
 	const spec = `{
 		"paper": "A4",
+		"fonts": {
+			"input": {"name": "Helvetica", "size": 12}
+		},
 		"pages": {
 			"1": {
 				"content": {
-					"textfield": [{"name": "field1", "pos": [100, 700], "width": 120, "height": 20, "value": "hello"}]
+					"textfield": [{"id": "field1", "pos": [100, 700], "width": 120, "height": 20, "value": "hello", "font": {"name": "$input", "size": 12}}]
 				}
 			}
 		}
