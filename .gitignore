@@ -56,6 +56,7 @@ office_converter/assets/
 # Documentation and notes (not for version control)
 docs/*
 !docs/device-api.md
+!docs/device-print-actions.md
 INSTALL-*.md
 *-troubleshooting.md
 *-fix-summary.md

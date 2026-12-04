@@ -44,7 +44,7 @@ paths:
     get:
       tags: [终端]
       operationId: listDevicePrinters
-      summary: 按配置顺序列出两台授权打印机
+      summary: 按配置顺序列出两台授权打印机与待翻面摘要
       security: [{PrinterDeviceKey: []}]
       responses:
         '200':
@@ -62,10 +62,11 @@ paths:
                     maxItems: 2
                     items:
                       type: object
-                      required: [id, label]
+                      required: [id, label, duplex]
                       properties:
                         id: {type: string}
                         label: {type: string}
+                        duplex: {$ref: '#/components/schemas/DeviceDuplex'}
         '401': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
 
@@ -75,7 +76,7 @@ paths:
     get:
       tags: [终端]
       operationId: getDeviceSnapshot
-      summary: 查询指定打印机的 IPP 状态与队列首页
+      summary: 查询指定打印机的 IPP 状态、队列首批与待翻面状态
       security: [{PrinterDeviceKey: []}]
       responses:
         '200':
@@ -84,12 +85,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [printer_id, observed_at, status, queue]
+                required: [printer_id, observed_at, status, queue, duplex]
                 properties:
                   printer_id: {type: string}
                   observed_at: {type: string, format: date-time}
                   status: {$ref: '#/components/schemas/DevicePrinterStatus'}
                   queue: {$ref: '#/components/schemas/DeviceQueuePage'}
+                  duplex: {$ref: '#/components/schemas/DeviceDuplex'}
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
@@ -113,6 +115,74 @@ paths:
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
         '503': {$ref: '#/components/responses/DeviceQueue'}
+
+  /api/device/v1/printers/{id}/duplex/{job_id}/actions/{action}:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+      - name: job_id
+        in: path
+        required: true
+        description: 本打印机待翻面任务的终端 ID
+        schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+      - name: action
+        in: path
+        required: true
+        schema: {type: string, enum: [continue, extend, cancel]}
+    post:
+      tags: [终端]
+      operationId: applyDeviceDuplexAction
+      summary: 继续、延长或取消指定打印机的手动双面任务
+      security: [{PrinterDeviceKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdempotencyKey'
+      responses:
+        '200': {$ref: '#/components/responses/DeviceDuplexAction'}
+        '201': {$ref: '#/components/responses/DeviceDuplexAction'}
+        '400': {$ref: '#/components/responses/DeviceError'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '409': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceError'}
+
+  /api/device/v1/printers/{id}/jobs/{job_id}:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+      - $ref: '#/components/parameters/DeviceCUPSJobID'
+    get:
+      tags: [终端]
+      operationId: getDeviceCUPSJobState
+      summary: 运维查询指定 CUPS 任务状态
+      security: [{PrinterDeviceKey: [], PrinterOperatorKey: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DeviceCUPSJob'}
+        '400': {$ref: '#/components/responses/DeviceError'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceError'}
+
+  /api/device/v1/printers/{id}/jobs/{job_id}/actions/cancel:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+      - $ref: '#/components/parameters/DeviceCUPSJobID'
+    post:
+      tags: [终端]
+      operationId: cancelDeviceCUPSJob
+      summary: 运维取消指定打印机的普通 CUPS 任务
+      description: 空请求体。手动双面占用中的任务由双面操作接口管理。
+      security: [{PrinterDeviceKey: [], PrinterOperatorKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdempotencyKey'
+      responses:
+        '200': {$ref: '#/components/responses/DeviceCUPSJob'}
+        '202': {$ref: '#/components/responses/DeviceCUPSJob'}
+        '400': {$ref: '#/components/responses/DeviceError'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '409': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceError'}
 
   /api/device/v1/printers/{id}/reports:
     parameters:
@@ -744,11 +814,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: CUPS 服务不可用或 Office 转换服务不可用
+          description: CUPS 服务不可用、送印结果待核查或 Office 转换服务不可用
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409': {$ref: '#/components/responses/ManualDuplexBusy'}
         '401':
           description: 未授权（飞书会话无效）
           content:
@@ -1004,6 +1075,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+        '409': {$ref: '#/components/responses/ManualDuplexBusy'}
 
   /api/jobs/{id}:
     get:
@@ -1304,7 +1376,18 @@ components:
       required: true
       description: 同一终端的一次用户操作使用同一个键。新操作生成新键
       schema: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$'}
+    DeviceCUPSJobID:
+      name: job_id
+      in: path
+      required: true
+      description: 当前 CUPS 队列中正整数任务 ID
+      schema: {type: integer, format: int32, minimum: 1}
   responses:
+    ManualDuplexBusy:
+      description: 此打印机已有手动双面任务，error 为 manual_duplex_busy
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
     DeviceError:
       description: 返回可机器识别的错误码
       content:
@@ -1320,6 +1403,31 @@ components:
             properties:
               printer_id: {type: string}
               queue: {$ref: '#/components/schemas/DeviceQueuePage'}
+    DeviceDuplexAction:
+      description: 继续送印返回 201，延长和取消返回 200
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [printer_id, duplex_id, action]
+            properties:
+              printer_id: {type: string}
+              duplex_id: {type: string}
+              action: {type: string, enum: [continue, extend, cancel]}
+              state: {type: string, enum: [second_queued, cancelled]}
+              second_job_id: {type: string}
+              duplex: {$ref: '#/components/schemas/DeviceDuplex'}
+    DeviceCUPSJob:
+      description: 查询返回 CUPS 状态。取消返回 200 表示确认已取消，202 表示 CUPS 已接收请求，需再查询确认。
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [printer_id, job_id, state]
+            properties:
+              printer_id: {type: string}
+              job_id: {type: integer, format: int32}
+              state: {type: string, example: cancelled}
     DeviceReport:
       description: 已记录的报告与独立的通知结果
       content:
@@ -1330,6 +1438,10 @@ components:
       type: apiKey
       in: header
       name: X-Printer-Device-Key
+    PrinterOperatorKey:
+      type: apiKey
+      in: header
+      name: X-Printer-Operator-Key
     GoPrintSession:
       type: apiKey
       in: cookie
@@ -1351,6 +1463,19 @@ components:
         头名默认是 `X-Sane-Api-Key`，可通过 `sane_api.auth_header` 调整。
 
   schemas:
+    DeviceDuplex:
+      type: object
+      required: [state, pending_flip]
+      properties:
+        state:
+          type: string
+          enum: [none, unavailable, legacy_busy, submitting_first, waiting_first_side, ready, expired, submitting_second, second_queued, cancelled_waiting_first, review]
+        pending_flip:
+          type: boolean
+          description: 已确认第一面完成，另一台有待翻面时仅点亮切换提示
+        id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        expires_at: {type: string, format: date-time}
+        extend_window_seconds: {type: integer}
     DevicePrinterStatus:
       type: object
       required: [available, state, accepting_jobs, reasons]
