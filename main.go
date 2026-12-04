@@ -67,13 +67,15 @@ func main() {
 		log.Fatalf("Failed to load config %s: %v", configPath, err)
 	}
 	api.SetConfig(cfg)
-
 	if err := api.InitTempDir(); err != nil {
 		log.Printf("Warning: failed to initialize temp directory: %v", err)
 	}
 	api.InitOfficeCacheCleaner(cfg)
 	if err := api.InitManualDuplexCleaner(rootCtx); err != nil {
 		log.Fatalf("Failed to initialize manual duplex state: %v", err)
+	}
+	if err := api.InitDeviceReports(cfg); err != nil {
+		log.Fatalf("Failed to recover device reports: %v", err)
 	}
 
 	if _, err := maybeStartOfficeConverter(rootCtx, cfg); err != nil {

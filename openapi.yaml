@@ -37,9 +37,126 @@ tags:
     description: 飞书文档/知识库导出并打印
 
 security:
-  - FeishuBearerAuth: []
+  - GoPrintSession: []
 
 paths:
+  /api/device/v1/printers:
+    get:
+      tags: [终端]
+      operationId: listDevicePrinters
+      summary: 按配置顺序列出两台授权打印机
+      security: [{PrinterDeviceKey: []}]
+      responses:
+        '200':
+          description: 列表第一台为开机默认选项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [default_printer_id, printers]
+                properties:
+                  default_printer_id: {type: string}
+                  printers:
+                    type: array
+                    minItems: 2
+                    maxItems: 2
+                    items:
+                      type: object
+                      required: [id, label]
+                      properties:
+                        id: {type: string}
+                        label: {type: string}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+
+  /api/device/v1/printers/{id}/snapshot:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+    get:
+      tags: [终端]
+      operationId: getDeviceSnapshot
+      summary: 查询指定打印机的 IPP 状态与队列首页
+      security: [{PrinterDeviceKey: []}]
+      responses:
+        '200':
+          description: 状态与队列分别标记可用性
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [printer_id, observed_at, status, queue]
+                properties:
+                  printer_id: {type: string}
+                  observed_at: {type: string, format: date-time}
+                  status: {$ref: '#/components/schemas/DevicePrinterStatus'}
+                  queue: {$ref: '#/components/schemas/DeviceQueuePage'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+
+  /api/device/v1/printers/{id}/queue:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+    get:
+      tags: [终端]
+      operationId: getDeviceQueue
+      summary: 按 CUPS 任务 ID 顺序读取活跃队列
+      security: [{PrinterDeviceKey: []}]
+      parameters:
+        - name: after_id
+          in: query
+          schema: {type: integer, format: int32, minimum: 0, default: 0}
+      responses:
+        '200': {$ref: '#/components/responses/DeviceQueue'}
+        '400': {$ref: '#/components/responses/DeviceError'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceQueue'}
+
+  /api/device/v1/printers/{id}/reports:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+    post:
+      tags: [终端]
+      operationId: createDeviceReport
+      summary: 持久化故障报告并尝试向飞书运维群通知
+      security: [{PrinterDeviceKey: []}]
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeviceReportInput'}
+      responses:
+        '201': {$ref: '#/components/responses/DeviceReport'}
+        '400': {$ref: '#/components/responses/DeviceError'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '409': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceError'}
+
+  /api/device/v1/printers/{id}/reports/{report_id}:
+    parameters:
+      - $ref: '#/components/parameters/DevicePrinterID'
+      - name: report_id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+    get:
+      tags: [终端]
+      operationId: getDeviceReport
+      summary: 查看本终端在该打印机下的报告及通知状态
+      security: [{PrinterDeviceKey: []}]
+      responses:
+        '200': {$ref: '#/components/responses/DeviceReport'}
+        '401': {$ref: '#/components/responses/DeviceError'}
+        '403': {$ref: '#/components/responses/DeviceError'}
+        '404': {$ref: '#/components/responses/DeviceError'}
+        '503': {$ref: '#/components/responses/DeviceError'}
+
   /health:
     get:
       security: []
@@ -532,7 +649,7 @@ paths:
           description: 是否启用双面打印（覆盖打印机配置）
           schema:
             type: string
-            enum: [true, false, yes, no, '1', '0', on, off]
+            enum: ['true', 'false', 'yes', 'no', '1', '0', 'on', 'off']
           example: "true"
         - name: collate
           in: query
@@ -540,7 +657,7 @@ paths:
           description: 份数排列方式。true=1,2,3,1,2,3（排列）；false=1,1,2,2,3,3（不排列）
           schema:
             type: string
-            enum: [true, false, yes, no, '1', '0', on, off]
+            enum: ['true', 'false', 'yes', 'no', '1', '0', 'on', 'off']
             default: "true"
           example: "true"
         - name: pages
@@ -633,7 +750,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: 未授权（缺少或无效的飞书 user_access_token）
+          description: 未授权（飞书会话无效）
           content:
             application/json:
               schema:
@@ -887,6 +1004,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+
   /api/jobs/{id}:
     get:
       tags:
@@ -996,6 +1114,7 @@ paths:
 
   /api/manual-duplex-hooks/{token}/continue:
     post:
+      security: []
       tags:
         - 手动双面打印
       summary: 继续手动双面打印（打印第二面）
@@ -1059,6 +1178,7 @@ paths:
 
   /api/manual-duplex-hooks/{token}/extend:
     post:
+      security: []
       tags:
         - 手动双面打印
       summary: 延长手动双面打印等待时间
@@ -1121,6 +1241,7 @@ paths:
 
   /api/manual-duplex-hooks/{token}/cancel:
     post:
+      security: []
       tags:
         - 手动双面打印
       summary: 取消手动双面打印流程
@@ -1170,7 +1291,49 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
 
 components:
+  parameters:
+    DevicePrinterID:
+      name: id
+      in: path
+      required: true
+      description: 同一终端授权列表中的打印机 ID
+      schema: {type: string}
+    DeviceIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 同一终端的一次用户操作使用同一个键。新操作生成新键
+      schema: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$'}
+  responses:
+    DeviceError:
+      description: 返回可机器识别的错误码
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+    DeviceQueue:
+      description: 活跃队列一页。CUPS 查询失败时 available 为 false
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [printer_id, queue]
+            properties:
+              printer_id: {type: string}
+              queue: {$ref: '#/components/schemas/DeviceQueuePage'}
+    DeviceReport:
+      description: 已记录的报告与独立的通知结果
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/DeviceReport'}
   securitySchemes:
+    PrinterDeviceKey:
+      type: apiKey
+      in: header
+      name: X-Printer-Device-Key
+    GoPrintSession:
+      type: apiKey
+      in: cookie
+      name: goprint_session
     FeishuBearerAuth:
       type: http
       scheme: bearer
@@ -1188,6 +1351,58 @@ components:
         头名默认是 `X-Sane-Api-Key`，可通过 `sane_api.auth_header` 调整。
 
   schemas:
+    DevicePrinterStatus:
+      type: object
+      required: [available, state, accepting_jobs, reasons]
+      properties:
+        available: {type: boolean}
+        state: {type: string}
+        accepting_jobs: {type: boolean, nullable: true}
+        reasons:
+          type: array
+          items: {type: string}
+    DeviceQueuePage:
+      type: object
+      required: [available, active_count, jobs, next_after_id]
+      properties:
+        available: {type: boolean}
+        active_count: {type: integer, minimum: 0, nullable: true}
+        current_job: {$ref: '#/components/schemas/DeviceQueueJob'}
+        jobs:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/DeviceQueueJob'
+        next_after_id: {type: integer, format: int32, nullable: true}
+    DeviceQueueJob:
+      type: object
+      required: [id, title, state, impressions, impressions_completed]
+      properties:
+        id: {type: integer, format: int32}
+        title: {type: string}
+        state: {type: string}
+        reason: {type: string}
+        impressions: {type: integer, minimum: 0, nullable: true}
+        impressions_completed: {type: integer, minimum: 0, nullable: true}
+    DeviceReportInput:
+      type: object
+      additionalProperties: false
+      required: [category]
+      properties:
+        category: {type: string, enum: [general, paper_jam, paper_out, consumable, print_quality, connection, other]}
+        comment: {type: string, maxLength: 240}
+    DeviceReport:
+      type: object
+      required: [report_id, printer_id, device_id, category, observed_at, status, notification_status]
+      properties:
+        report_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        printer_id: {type: string}
+        device_id: {type: string}
+        category: {type: string}
+        comment: {type: string}
+        observed_at: {type: string, format: date-time}
+        status: {$ref: '#/components/schemas/DevicePrinterStatus'}
+        notification_status: {type: string, enum: [not_configured, sending, sent, failed, unknown]}
     ErrorResponse:
       type: object
       properties:
@@ -1306,7 +1521,7 @@ components:
         duplex_mode:
           type: string
           description: 双面打印模式
-          enum: [auto, manual, off]
+          enum: [auto, manual, 'off']
           example: "manual"
         reverse:
           type: boolean
