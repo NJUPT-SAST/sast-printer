@@ -139,13 +139,34 @@ func (c *CupsClient) GetPrinterDetailsContext(ctx context.Context, printerID str
 	}
 
 	return &Printer{
-		ID:          printerID,
-		Name:        firstStringAttr(printerAttrs, ipp.AttributePrinterName),
-		Description: firstStringAttr(printerAttrs, ipp.AttributePrinterInfo),
-		Status:      mapPrinterState(printerAttrs[ipp.AttributePrinterState]),
-		Model:       firstStringAttr(printerAttrs, ipp.AttributePrinterMakeAndModel),
-		Location:    firstStringAttr(printerAttrs, ipp.AttributePrinterLocation),
+		ID:            printerID,
+		Name:          firstStringAttr(printerAttrs, ipp.AttributePrinterName),
+		Description:   firstStringAttr(printerAttrs, ipp.AttributePrinterInfo),
+		Status:        mapPrinterState(printerAttrs[ipp.AttributePrinterState]),
+		Model:         firstStringAttr(printerAttrs, ipp.AttributePrinterMakeAndModel),
+		Location:      firstStringAttr(printerAttrs, ipp.AttributePrinterLocation),
+		AcceptingJobs: printerAcceptingJobs(printerAttrs),
+		StateReasons:  printerStateReasons(printerAttrs),
 	}, nil
+}
+
+func printerAcceptingJobs(attrs ipp.Attributes) *bool {
+	for _, attr := range attrs[ipp.AttributePrinterIsAcceptingJobs] {
+		if value, ok := attr.Value.(bool); ok {
+			return &value
+		}
+	}
+	return nil
+}
+
+func printerStateReasons(attrs ipp.Attributes) []string {
+	reasons := []string{}
+	for _, attr := range attrs[ipp.AttributePrinterStateReasons] {
+		if reason, ok := attr.Value.(string); ok && reason != "none" && reason != "" {
+			reasons = append(reasons, reason)
+		}
+	}
+	return reasons
 }
 
 // GetPrinterStatus 获取打印机状态
@@ -160,6 +181,14 @@ func (c *CupsClient) GetPrinterStatus(printerID string) (string, error) {
 
 // GetPrintJobs 获取打印机上的所有打印任务
 func (c *CupsClient) GetPrintJobs(printerID string) ([]PrintJob, error) {
+	return c.getPrintJobs(context.Background(), printerID, ipp.JobStateFilterAll)
+}
+
+func (c *CupsClient) GetActivePrintJobs(ctx context.Context, printerID string) ([]PrintJob, error) {
+	return c.getPrintJobs(ctx, printerID, ipp.JobStateFilterNotCompleted)
+}
+
+func (c *CupsClient) getPrintJobs(ctx context.Context, printerID, filter string) ([]PrintJob, error) {
 	log.Printf("Acquiring print jobs for printer %s\n", printerID)
 	client := c.newIPPClient()
 
@@ -170,8 +199,12 @@ func (c *CupsClient) GetPrintJobs(printerID string) ([]PrintJob, error) {
 		ipp.AttributeJobStateReason,
 		ipp.AttributeJobPrinterURI,
 	}
+	const jobImpressions = "job-impressions"
+	if filter == ipp.JobStateFilterNotCompleted {
+		attributes = append(attributes, jobImpressions, ipp.AttributeJobImpressionsCompleted)
+	}
 
-	jobsMap, err := client.GetJobs(printerID, "", ipp.JobStateFilterAll, false, 0, 0, attributes)
+	jobsMap, err := client.GetJobsContext(ctx, printerID, "", filter, false, 0, 0, attributes)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to get print jobs: %w", err)
 	}
@@ -185,13 +218,15 @@ func (c *CupsClient) GetPrintJobs(printerID string) ([]PrintJob, error) {
 		jobStatus := mapJobStateWithReason(jobStateCode, jobReason)
 
 		jobs = append(jobs, PrintJob{
-			ID:        fmt.Sprintf("%d", jobID),
-			PrinterID: printerID,
-			Title:     jobName,
-			Status:    jobStatus,
-			Reason:    jobReason,
-			RawState:  jobStateCode,
-			Progress:  0, // IPP doesn't provide progress directly
+			Impressions:          optionalNonnegativeIntAttr(attrs, jobImpressions),
+			ImpressionsCompleted: optionalNonnegativeIntAttr(attrs, ipp.AttributeJobImpressionsCompleted),
+			ID:                   fmt.Sprintf("%d", jobID),
+			PrinterID:            printerID,
+			Title:                jobName,
+			Status:               jobStatus,
+			Reason:               jobReason,
+			RawState:             jobStateCode,
+			Progress:             0, // IPP doesn't provide progress directly
 		})
 	}
 
@@ -261,9 +296,13 @@ func (c *CupsClient) SubmitJob(printerID string, filePath string, opts PrintOpti
 		jobAttributes[ipp.AttributeSides] = opts.Sides
 	}
 
+	title := opts.Title
+	if title == "" {
+		title = filepath.Base(filePath)
+	}
 	jobID, err := client.PrintJob(ipp.Document{
 		Document: document,
-		Name:     filepath.Base(filePath),
+		Name:     title,
 		Size:     int(fileStats.Size()),
 		MimeType: detectMimeType(filePath),
 	}, printerID, jobAttributes)
@@ -290,16 +329,17 @@ func detectMimeType(filePath string) string {
 
 // CancelJob 取消打印任务
 func (c *CupsClient) CancelJob(jobID string) error {
-	log.Printf("Canceling print job %s\n", jobID)
-	client := c.newIPPClient()
-
 	id, err := strconv.Atoi(strings.TrimSpace(jobID))
 	if err != nil || id <= 0 {
 		return fmt.Errorf("invalid job id: %s", jobID)
 	}
+	return c.CancelJobContext(context.Background(), id)
+}
 
-	if err := client.CancelJob(id, false); err != nil {
-		return fmt.Errorf("failed to cancel print job %d: %w", id, err)
+func (c *CupsClient) CancelJobContext(ctx context.Context, jobID int) error {
+	log.Printf("Canceling print job %d\n", jobID)
+	if err := c.newIPPClient().CancelJobContext(ctx, jobID, false); err != nil {
+		return fmt.Errorf("failed to cancel print job %d: %w", jobID, err)
 	}
 
 	return nil
@@ -350,21 +390,38 @@ func mapPrinterState(values []ipp.Attribute) string {
 
 // firstIntAttr 获取属性中的第一个整数值
 func firstIntAttr(attrs ipp.Attributes, key string) int {
+	if value := optionalIntAttr(attrs, key); value != nil {
+		return *value
+	}
+	return 0
+}
+
+func optionalNonnegativeIntAttr(attrs ipp.Attributes, key string) *int {
+	value := optionalIntAttr(attrs, key)
+	if value != nil && *value < 0 {
+		return nil
+	}
+	return value
+}
+
+func optionalIntAttr(attrs ipp.Attributes, key string) *int {
 	values, ok := attrs[key]
 	if !ok || len(values) == 0 {
-		return 0
+		return nil
 	}
 
+	var number int
 	switch v := values[0].Value.(type) {
 	case int:
-		return v
+		number = v
 	case int32:
-		return int(v)
+		number = int(v)
 	case int64:
-		return int(v)
+		number = int(v)
 	default:
-		return 0
+		return nil
 	}
+	return &number
 }
 
 // mapJobState 将IPP任务状态代码映射为字符串
