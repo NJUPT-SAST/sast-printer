@@ -2,25 +2,34 @@ package cups
 
 // Printer 表示一台打印机
 type Printer struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Status      string `json:"status"` // idle, processing, stopped
-	Model       string `json:"model"`
-	Location    string `json:"location"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	Status        string   `json:"status"` // idle, processing, stopped
+	Model         string   `json:"model"`
+	Location      string   `json:"location"`
+	AcceptingJobs *bool    `json:"-"`
+	StateReasons  []string `json:"-"`
 }
 
 // PrintJob 表示一个打印任务
 type PrintJob struct {
-	ID        string `json:"id"`
-	PrinterID string `json:"printer_id"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`    // pending, held, processing, stopped, completed, cancelled, aborted
-	Reason    string `json:"reason"`    // job-state-reason
-	RawState  int    `json:"raw_state"` // 原始IPP状态码
-	Progress  int    `json:"progress"`  // 0-100
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	Impressions          *int   `json:"-"`
+	ImpressionsCompleted *int   `json:"-"`
+	ID                   string `json:"id"`
+	PrinterID            string `json:"printer_id"`
+	Title                string `json:"title"`
+	Status               string `json:"status"`    // pending, held, processing, stopped, completed, cancelled, aborted
+	Reason               string `json:"reason"`    // job-state-reason
+	RawState             int    `json:"raw_state"` // 原始IPP状态码
+	Progress             int    `json:"progress"`  // 0-100
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+}
+
+// IPPState reports the state without treating a reason as a terminal outcome.
+func (job PrintJob) IPPState() string {
+	return mapJobStateWithReason(job.RawState, "")
 }
 
 // PrintOptions 打印选项
