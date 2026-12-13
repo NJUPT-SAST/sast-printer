@@ -780,19 +780,9 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 	}
 	duplexMode := botSelectedDuplexMode(duplex, printPageCount)
 
-	finalPath, err := applyCopiesMode(printSourcePath, copies, true)
-	if err != nil {
-		log.Printf("[bot] copies: %v", err)
-		_ = sendSessionText(context.Background(), cfg, session, "份数排版失败")
-		return
-	}
-	if finalPath != printSourcePath {
-		defer os.Remove(finalPath)
-	}
-
 	if duplexMode == "manual" {
 		duplexEdge := extractDuplexEdge(duplex)
-		firstPassPath, secondPassPath, cleanupDup, err := prepareManualDuplexFiles(finalPath, printerCfg, duplexEdge)
+		firstPassPath, secondPassPath, cleanupDup, err := prepareManualDuplexFiles(printSourcePath, printerCfg, duplexEdge)
 		if err != nil {
 			log.Printf("[bot] manual duplex prepare: %v", err)
 			_ = sendSessionText(context.Background(), cfg, session, "手动双面准备失败")
@@ -801,7 +791,7 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		defer cleanupDup()
 
 		releasePreparation()
-		jobID, token, expiresAt, err := submitManualDuplex(printCtx, cupsClient, printerName, printerID, firstPassPath, secondPassPath, session.Filename, openID, printPageCount*copies)
+		jobID, token, expiresAt, err := submitManualDuplex(printCtx, cupsClient, printerName, printerID, firstPassPath, secondPassPath, session.Filename, openID, copies, true, printPageCount*copies)
 		if err != nil {
 			log.Printf("[bot] submit first pass: %v", err)
 			message := "手动双面提交失败"
@@ -840,28 +830,25 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		return
 	}
 
-	printPath := finalPath
+	printPath := printSourcePath
 	if duplexMode == "off" && printerCfg.Reverse {
-		reversedPath, reverseErr := prepareReversedPDF(finalPath)
+		reversedPath, reverseErr := prepareReversedPDF(printSourcePath)
 		if reverseErr != nil {
 			log.Printf("[bot] reverse pdf: %v", reverseErr)
 			_ = sendSessionText(context.Background(), cfg, session, "PDF逆序处理失败")
 			return
 		}
-		if reversedPath != finalPath {
+		if reversedPath != printSourcePath {
 			defer os.Remove(reversedPath)
 			printPath = reversedPath
 		}
 	}
 
-	printOpts := cups.PrintOptions{Copies: 1, Collate: true, Title: printJobTitle(session.Filename)}
-	if duplexMode == "auto" {
-		sides, sideErr := chooseAutoDuplexSides(printPath)
-		if sideErr != nil {
-			printOpts.Sides = "two-sided-long-edge"
-		} else {
-			printOpts.Sides = sides
-		}
+	printOpts := cups.PrintOptions{
+		Copies:  copies,
+		Collate: true,
+		Sides:   resolvePrintSides(duplexMode, "", false, printPath),
+		Title:   printJobTitle(session.Filename),
 	}
 
 	releasePreparation()

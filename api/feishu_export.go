@@ -457,9 +457,10 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		URL       string `json:"url"`
 		PreviewID string `json:"preview_id"`
 		PrinterID string `json:"printer_id"`
-		Copies    int    `json:"copies"`
-		Duplex    bool   `json:"duplex"`
-		Collate   *bool  `json:"collate"`
+		Copies     int    `json:"copies"`
+		Duplex     bool   `json:"duplex"`
+		DuplexEdge string `json:"duplex_edge"`
+		Collate    *bool  `json:"collate"`
 		Nup       int    `json:"nup"`
 		Scale     int    `json:"scale"`
 		Pages     string `json:"pages"`
@@ -652,7 +653,9 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 	if duplexMode == "manual" {
 		// 检测文档方向以确定使用长边还是短边
 		duplexEdge := "long-edge"
-		if detectedSides, err := chooseAutoDuplexSides(printSourcePath); err == nil {
+		if rawEdge := strings.TrimSpace(strings.ToLower(reqBody.DuplexEdge)); rawEdge == "long-edge" || rawEdge == "short-edge" {
+			duplexEdge = rawEdge
+		} else if detectedSides, err := chooseAutoDuplexSides(printSourcePath); err == nil {
 			duplexEdge = extractDuplexEdge(detectedSides)
 		}
 		firstPassPath, secondPassPath, cleanup, err := prepareManualDuplexFiles(printSourcePath, printerCfg, duplexEdge)
@@ -665,29 +668,8 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		}
 		defer cleanup()
 
-		firstPassToSubmit, err := applyCopiesMode(firstPassPath, copies, collate)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "failed to build first pass copies",
-				"details": err.Error(),
-			})
-			return
-		}
-		if firstPassToSubmit != firstPassPath {
-			defer os.Remove(firstPassToSubmit)
-		}
-
-		secondPassToStore, err := applyCopiesMode(secondPassPath, copies, collate)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "failed to build second pass copies",
-				"details": err.Error(),
-			})
-			return
-		}
-
 		releasePreparation()
-		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, docFilename, "", printPageCount*copies)
+		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassPath, secondPassPath, docFilename, "", copies, collate, printPageCount*copies)
 		if err != nil {
 			respondManualDuplexSubmitError(c, printerID, err)
 			return
@@ -752,31 +734,17 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		}
 	}
 
-	finalPrintPath, err := applyCopiesMode(printPath, copies, collate)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "failed to build copies",
-			"details": err.Error(),
-		})
-		return
-	}
-	if finalPrintPath != printPath {
-		defer os.Remove(finalPrintPath)
-	}
-
-	printOpts := cups.PrintOptions{Copies: 1, Collate: collate, Title: printJobTitle(docFilename)}
-	if duplexMode == "auto" {
-		autoSides, sideErr := chooseAutoDuplexSides(finalPrintPath)
-		if sideErr != nil {
-			log.Printf("[feishu-print] failed to detect document orientation, fallback to long-edge: %v", sideErr)
-			printOpts.Sides = "two-sided-long-edge"
-		} else {
-			printOpts.Sides = autoSides
-		}
+	rawEdge := strings.TrimSpace(strings.ToLower(reqBody.DuplexEdge))
+	edgeExplicit := rawEdge == "long-edge" || rawEdge == "short-edge"
+	printOpts := cups.PrintOptions{
+		Copies:  copies,
+		Collate: collate,
+		Sides:   resolvePrintSides(duplexMode, rawEdge, edgeExplicit, printPath),
+		Title:   printJobTitle(docFilename),
 	}
 
 	releasePreparation()
-	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, finalPrintPath, printOpts)
+	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, printPath, printOpts)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "failed to submit print job",

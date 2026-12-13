@@ -35,6 +35,27 @@ func extractDuplexEdge(duplex string) string {
 	}
 }
 
+// resolvePrintSides 决定提交给 CUPS 的 IPP sides 属性。
+// - duplexMode == "auto": 若用户显式指定了长边/短边，则尊重用户选择；否则按文档页面方向自动判断。
+// - 其他单面场景 (duplexMode == "off"): 显式下发 "one-sided"，避免受 CUPS 队列默认双面配置影响。
+func resolvePrintSides(duplexMode, duplexParam string, edgeExplicit bool, pdfPath string) string {
+	if duplexMode != "auto" {
+		return "one-sided"
+	}
+	if edgeExplicit {
+		if extractDuplexEdge(duplexParam) == "short-edge" {
+			return "two-sided-short-edge"
+		}
+		return "two-sided-long-edge"
+	}
+	autoSides, sideErr := chooseAutoDuplexSides(pdfPath)
+	if sideErr != nil {
+		log.Printf("[print] failed to detect document orientation, fallback to long-edge: %v", sideErr)
+		return "two-sided-long-edge"
+	}
+	return autoSides
+}
+
 func currentAuthUser(c *gin.Context) (feishuUserInfo, bool) {
 	v, ok := c.Get("auth_user")
 	if !ok {
@@ -86,18 +107,6 @@ func HealthCheck(c *gin.Context) {
 		"status":  "healthy",
 		"message": "GoPrint is running.",
 	})
-}
-
-func applyCopiesMode(sourcePath string, copies int, collate bool) (string, error) {
-	if copies <= 1 {
-		return sourcePath, nil
-	}
-
-	if collate {
-		return ApplyCollateCopies(sourcePath, copies)
-	}
-
-	return ApplyUncollatedCopies(sourcePath, copies)
 }
 
 func parseScalePercent(raw string) (int, error) {
@@ -534,16 +543,19 @@ func SubmitPrintJob(c *gin.Context) {
 
 	duplexRequested := false
 	duplex := "long-edge" // 默认长边翻转
+	duplexEdgeExplicit := false
 	if rawDuplex := strings.TrimSpace(strings.ToLower(c.Query("duplex"))); rawDuplex != "" {
 		switch rawDuplex {
 		case "1", "true", "yes", "on":
 			duplexRequested = true
 			duplex = "long-edge"
+			duplexEdgeExplicit = false
 		case "0", "false", "no", "off":
 			duplexRequested = false
 		case "long-edge", "short-edge":
 			duplexRequested = true
 			duplex = rawDuplex
+			duplexEdgeExplicit = true
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": "duplex must be one of: true/false/1/0/yes/no/on/off/long-edge/short-edge",
@@ -756,29 +768,8 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 		defer cleanup()
 
-		firstPassToSubmit, err := applyCopiesMode(firstPassPath, copies, collate)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "failed to build first pass copies",
-				"details": err.Error(),
-			})
-			return
-		}
-		if firstPassToSubmit != firstPassPath {
-			defer os.Remove(firstPassToSubmit)
-		}
-
-		secondPassToStore, err := applyCopiesMode(secondPassPath, copies, collate)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":   "failed to build second pass copies",
-				"details": err.Error(),
-			})
-			return
-		}
-
 		releasePreparation()
-		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, file.Filename, "", printPageCount*copies)
+		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassPath, secondPassPath, file.Filename, "", copies, collate, printPageCount*copies)
 		if err != nil {
 			respondManualDuplexSubmitError(c, printerID, err)
 			return
@@ -842,31 +833,15 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 	}
 
-	finalPrintPath, err := applyCopiesMode(printPath, copies, collate)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "failed to build copies",
-			"details": err.Error(),
-		})
-		return
-	}
-	if finalPrintPath != printPath {
-		defer os.Remove(finalPrintPath)
-	}
-
-	printOpts := cups.PrintOptions{Copies: 1, Collate: collate, Title: printJobTitle(file.Filename)}
-	if duplexMode == "auto" {
-		autoSides, sideErr := chooseAutoDuplexSides(finalPrintPath)
-		if sideErr != nil {
-			log.Printf("[print] failed to detect document orientation, fallback to long-edge: %v", sideErr)
-			printOpts.Sides = "two-sided-long-edge"
-		} else {
-			printOpts.Sides = autoSides
-		}
+	printOpts := cups.PrintOptions{
+		Copies:  copies,
+		Collate: collate,
+		Sides:   resolvePrintSides(duplexMode, duplex, duplexEdgeExplicit, printPath),
+		Title:   printJobTitle(file.Filename),
 	}
 
 	releasePreparation()
-	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, finalPrintPath, printOpts)
+	jobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, printPath, printOpts)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error":      "failed to submit print job",

@@ -17,6 +17,16 @@ import (
 	ipp "github.com/phin1x/go-ipp"
 )
 
+const (
+	attributeMultipleDocumentHandling = "multiple-document-handling"
+	handlingCollatedCopies            = "separate-documents-collated-copies"
+	handlingUncollatedCopies          = "separate-documents-uncollated-copies"
+)
+
+func init() {
+	ipp.AttributeTagMapping[attributeMultipleDocumentHandling] = ipp.TagKeyword
+}
+
 // Share the transport across all print and polling requests.
 var ippHTTPClient = &http.Client{
 	Transport: &http.Transport{
@@ -51,9 +61,12 @@ func NewCupsClient(host string, port int, username string, useTLS bool) *CupsCli
 	}
 }
 
+func (c *CupsClient) newIPPAdapter() *ipp.HttpAdapter {
+	return ipp.NewHttpAdapter(c.Host, c.Port, c.Username, "", c.UseTLS, ipp.WithHttpClient(ippHTTPClient))
+}
+
 func (c *CupsClient) newIPPClient() *ipp.CUPSClient {
-	adapter := ipp.NewHttpAdapter(c.Host, c.Port, c.Username, "", c.UseTLS, ipp.WithHttpClient(ippHTTPClient))
-	return ipp.NewCUPSClientWithAdapter(c.Username, adapter)
+	return ipp.NewCUPSClientWithAdapter(c.Username, c.newIPPAdapter())
 }
 
 // Connect 连接到CUPS服务
@@ -275,7 +288,8 @@ func (c *CupsClient) GetPrintJobDetailsContext(ctx context.Context, jobID int) (
 // SubmitJob 提交打印任务
 func (c *CupsClient) SubmitJob(printerID string, filePath string, opts PrintOptions) (string, error) {
 	log.Printf("Submitting print job to printer %s: %s\n", printerID, filePath)
-	client := c.newIPPClient()
+	adapter := c.newIPPAdapter()
+	client := ipp.NewCUPSClientWithAdapter(c.Username, adapter)
 
 	fileStats, err := os.Stat(filePath)
 	if err != nil {
@@ -288,26 +302,50 @@ func (c *CupsClient) SubmitJob(printerID string, filePath string, opts PrintOpti
 	}
 	defer document.Close()
 
-	jobAttributes := map[string]any{}
-	if opts.Copies > 0 {
-		jobAttributes[ipp.AttributeCopies] = opts.Copies
-	}
-	if strings.TrimSpace(opts.Sides) != "" {
-		jobAttributes[ipp.AttributeSides] = opts.Sides
+	copies := opts.Copies
+	if copies <= 0 {
+		copies = 1
 	}
 
 	title := opts.Title
 	if title == "" {
 		title = filepath.Base(filePath)
 	}
-	jobID, err := client.PrintJob(ipp.Document{
-		Document: document,
-		Name:     title,
-		Size:     int(fileStats.Size()),
-		MimeType: detectMimeType(filePath),
-	}, printerID, jobAttributes)
+
+	// Build the RFC 8011 Print-Job request directly so job template attributes
+	// (copies, multiple-document-handling, sides) live solely in JobAttributes
+	// rather than go-ipp's default copies=1 in OperationAttributes.
+	req := ipp.NewRequest(ipp.OperationPrintJob, 1)
+	req.OperationAttributes[ipp.AttributePrinterURI] = fmt.Sprintf("ipp://localhost/printers/%s", printerID)
+	req.OperationAttributes[ipp.AttributeRequestingUserName] = c.Username
+	req.OperationAttributes[ipp.AttributeJobName] = title
+	req.OperationAttributes[ipp.AttributeDocumentFormat] = detectMimeType(filePath)
+
+	req.JobAttributes[ipp.AttributeCopies] = copies
+	if copies > 1 {
+		if opts.Collate {
+			req.JobAttributes[attributeMultipleDocumentHandling] = handlingCollatedCopies
+		} else {
+			req.JobAttributes[attributeMultipleDocumentHandling] = handlingUncollatedCopies
+		}
+	}
+	if sides := strings.TrimSpace(opts.Sides); sides != "" {
+		req.JobAttributes[ipp.AttributeSides] = sides
+	}
+
+	req.File = document
+	req.FileSize = int(fileStats.Size())
+
+	resp, err := client.SendRequest(adapter.GetHttpUri("printers", printerID), req, nil)
 	if err != nil {
 		return "", fmt.Errorf("Failed to submit print job: %w", err)
+	}
+	if len(resp.JobAttributes) == 0 || len(resp.JobAttributes[0][ipp.AttributeJobID]) == 0 {
+		return "", fmt.Errorf("Failed to submit print job: server did not return a job id")
+	}
+	jobID, ok := resp.JobAttributes[0][ipp.AttributeJobID][0].Value.(int)
+	if !ok {
+		return "", fmt.Errorf("Failed to submit print job: unexpected job id type %T", resp.JobAttributes[0][ipp.AttributeJobID][0].Value)
 	}
 
 	return fmt.Sprintf("%d", jobID), nil

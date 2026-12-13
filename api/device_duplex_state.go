@@ -125,7 +125,10 @@ func checkDuplexReservationLocked(key string, managed bool) error {
 	return nil
 }
 
-func submitManualDuplex(ctx context.Context, client *cups.CupsClient, printerName, printerID, first, second, title, openID string, pages int) (string, string, time.Time, error) {
+func submitManualDuplex(ctx context.Context, client *cups.CupsClient, printerName, printerID, first, second, title, openID string, copies int, collate bool, pages int) (string, string, time.Time, error) {
+	if copies <= 0 {
+		copies = 1
+	}
 	key := printerSubmitKey(client, printerName)
 	managed := deviceManagesTarget(key)
 	manualDuplexStore.Lock()
@@ -134,16 +137,17 @@ func submitManualDuplex(ctx context.Context, client *cups.CupsClient, printerNam
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	opts := cups.PrintOptions{Copies: 1, Title: printJobTitle(title)}
+	opts := cups.PrintOptions{Copies: copies, Collate: collate, Sides: "one-sided", Title: printJobTitle(title)}
 	if !managed {
 		id, err := submitToPrinter(ctx, client, printerName, first, opts)
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
-		token, expires, err := saveManualDuplexPending(id, printerID, second, 1, openID, pages)
+		token, expires, err := saveManualDuplexPendingWithCollate(id, printerID, second, copies, collate, openID, pages)
 		return id, token, expires, err
 	}
-	item := manualDuplexPending{PrinterID: printerID, PhysicalKey: key, Phase: duplexSendingFirst, Title: opts.Title, OpenID: openID, Copies: 1, PageCount: pages}
+	c := collate
+	item := manualDuplexPending{PrinterID: printerID, PhysicalKey: key, Phase: duplexSendingFirst, Title: opts.Title, OpenID: openID, Copies: copies, Collate: &c, PageCount: pages}
 	token, expires, err := stageManualDuplex(item, second, func() error {
 		return checkDuplexReservationLocked(key, true)
 	})
@@ -197,7 +201,11 @@ func updateDuplexSubmission(token string, phase duplexPhase, id string) error {
 
 // The retry flag indicates that the caller can try again without repeating a CUPS submission.
 func submitManualDuplexSecond(ctx context.Context, token string, job manualDuplexPending, client *cups.CupsClient, name string) (string, bool, error) {
-	opts := cups.PrintOptions{Copies: job.Copies, Title: job.Title}
+	copies := job.Copies
+	if copies <= 0 {
+		copies = 1
+	}
+	opts := cups.PrintOptions{Copies: copies, Collate: job.collateEnabled(), Sides: "one-sided", Title: job.Title}
 	if job.Phase == "" {
 		id, err := submitToPrinter(ctx, client, name, job.RemainingFilePath, opts)
 		if err == nil {

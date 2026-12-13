@@ -30,6 +30,7 @@ type manualDuplexPending struct {
 	PrinterID         string
 	RemainingFilePath string `json:"-"`
 	Copies            int
+	Collate           *bool `json:",omitempty"`
 	PageCount         int
 	OpenID            string
 	CardID            string
@@ -42,6 +43,10 @@ type manualDuplexPending struct {
 	PhaseSince        time.Time
 	CUPSMissingSince  time.Time `json:",omitzero"`
 	SecondJobID       string    `json:",omitempty"`
+}
+
+func (p manualDuplexPending) collateEnabled() bool {
+	return p.Collate == nil || *p.Collate
 }
 
 const (
@@ -106,7 +111,15 @@ func writeManualDuplexPending(dir string, item manualDuplexPending) error {
 }
 
 func saveManualDuplexPending(jobID, printerID, remainingFilePath string, copies int, openID string, pageCount int) (string, time.Time, error) {
-	item := manualDuplexPending{JobID: jobID, PrinterID: printerID, Copies: copies, OpenID: openID, PageCount: pageCount}
+	return saveManualDuplexPendingWithCollate(jobID, printerID, remainingFilePath, copies, true, openID, pageCount)
+}
+
+func saveManualDuplexPendingWithCollate(jobID, printerID, remainingFilePath string, copies int, collate bool, openID string, pageCount int) (string, time.Time, error) {
+	if copies <= 0 {
+		copies = 1
+	}
+	c := collate
+	item := manualDuplexPending{JobID: jobID, PrinterID: printerID, Copies: copies, Collate: &c, OpenID: openID, PageCount: pageCount}
 	return stageManualDuplex(item, remainingFilePath, nil)
 }
 

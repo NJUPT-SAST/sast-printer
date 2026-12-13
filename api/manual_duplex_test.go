@@ -255,3 +255,46 @@ func TestCountPDFPagesAcceptsAES128BitLengthInCryptFilter(t *testing.T) {
 		t.Fatalf("countPDFPages = %d, want 2", pages)
 	}
 }
+
+func TestResolvePrintSides(t *testing.T) {
+	dir := t.TempDir()
+
+	portrait := filepath.Join(dir, "portrait.pdf")
+	p := fpdf.New("P", "pt", "A4", "")
+	p.AddPage()
+	p.AddPage()
+	if err := p.OutputFileAndClose(portrait); err != nil {
+		t.Fatal(err)
+	}
+
+	landscape := filepath.Join(dir, "landscape.pdf")
+	l := fpdf.New("L", "pt", "A4", "")
+	l.AddPage()
+	l.AddPage()
+	if err := l.OutputFileAndClose(landscape); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name         string
+		mode         string
+		param        string
+		edgeExplicit bool
+		pdfPath      string
+		want         string
+	}{
+		{"single-sided explicit one-sided", "off", "long-edge", true, portrait, "one-sided"},
+		{"auto explicit short-edge overrides portrait", "auto", "short-edge", true, portrait, "two-sided-short-edge"},
+		{"auto explicit long-edge overrides landscape", "auto", "long-edge", true, landscape, "two-sided-long-edge"},
+		{"auto implicit detects portrait long-edge", "auto", "long-edge", false, portrait, "two-sided-long-edge"},
+		{"auto implicit detects landscape short-edge", "auto", "long-edge", false, landscape, "two-sided-short-edge"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolvePrintSides(tc.mode, tc.param, tc.edgeExplicit, tc.pdfPath); got != tc.want {
+				t.Fatalf("resolvePrintSides(%q, %q, %v) = %q, want %q", tc.mode, tc.param, tc.edgeExplicit, got, tc.want)
+			}
+		})
+	}
+}
