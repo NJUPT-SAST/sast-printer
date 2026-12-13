@@ -296,9 +296,13 @@ func (c *CupsClient) SubmitJob(printerID string, filePath string, opts PrintOpti
 		jobAttributes[ipp.AttributeSides] = opts.Sides
 	}
 
+	title := opts.Title
+	if title == "" {
+		title = filepath.Base(filePath)
+	}
 	jobID, err := client.PrintJob(ipp.Document{
 		Document: document,
-		Name:     filepath.Base(filePath),
+		Name:     title,
 		Size:     int(fileStats.Size()),
 		MimeType: detectMimeType(filePath),
 	}, printerID, jobAttributes)
@@ -325,16 +329,17 @@ func detectMimeType(filePath string) string {
 
 // CancelJob 取消打印任务
 func (c *CupsClient) CancelJob(jobID string) error {
-	log.Printf("Canceling print job %s\n", jobID)
-	client := c.newIPPClient()
-
 	id, err := strconv.Atoi(strings.TrimSpace(jobID))
 	if err != nil || id <= 0 {
 		return fmt.Errorf("invalid job id: %s", jobID)
 	}
+	return c.CancelJobContext(context.Background(), id)
+}
 
-	if err := client.CancelJob(id, false); err != nil {
-		return fmt.Errorf("failed to cancel print job %d: %w", id, err)
+func (c *CupsClient) CancelJobContext(ctx context.Context, jobID int) error {
+	log.Printf("Canceling print job %d\n", jobID)
+	if err := c.newIPPClient().CancelJobContext(ctx, jobID, false); err != nil {
+		return fmt.Errorf("failed to cancel print job %d: %w", jobID, err)
 	}
 
 	return nil
