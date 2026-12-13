@@ -790,8 +790,28 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		}
 		defer cleanupDup()
 
+		firstPassToSubmit, err := applyCopiesForPDF(firstPassPath, copies, true)
+		if err != nil {
+			log.Printf("[bot] manual duplex first pass copies: %v", err)
+			_ = sendSessionText(context.Background(), cfg, session, "份数排版失败")
+			return
+		}
+		if firstPassToSubmit != firstPassPath {
+			defer os.Remove(firstPassToSubmit)
+		}
+
+		secondPassToStore, err := applyCopiesForPDF(secondPassPath, copies, true)
+		if err != nil {
+			log.Printf("[bot] manual duplex second pass copies: %v", err)
+			_ = sendSessionText(context.Background(), cfg, session, "份数排版失败")
+			return
+		}
+		if secondPassToStore != secondPassPath {
+			_ = os.Remove(secondPassPath)
+		}
+
 		releasePreparation()
-		jobID, token, expiresAt, err := submitManualDuplex(printCtx, cupsClient, printerName, printerID, firstPassPath, secondPassPath, session.Filename, openID, copies, true, printPageCount*copies)
+		jobID, token, expiresAt, err := submitManualDuplex(printCtx, cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, session.Filename, openID, printPageCount*copies)
 		if err != nil {
 			log.Printf("[bot] submit first pass: %v", err)
 			message := "手动双面提交失败"

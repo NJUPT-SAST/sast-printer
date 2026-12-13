@@ -768,8 +768,32 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 		defer cleanup()
 
+		firstPassToSubmit, err := applyCopiesForPDF(firstPassPath, copies, collate)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "failed to build first pass copies",
+				"details": err.Error(),
+			})
+			return
+		}
+		if firstPassToSubmit != firstPassPath {
+			defer os.Remove(firstPassToSubmit)
+		}
+
+		secondPassToStore, err := applyCopiesForPDF(secondPassPath, copies, collate)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "failed to build second pass copies",
+				"details": err.Error(),
+			})
+			return
+		}
+		if secondPassToStore != secondPassPath {
+			_ = os.Remove(secondPassPath)
+		}
+
 		releasePreparation()
-		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassPath, secondPassPath, file.Filename, "", copies, collate, printPageCount*copies)
+		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, file.Filename, "", printPageCount*copies)
 		if err != nil {
 			respondManualDuplexSubmitError(c, printerID, err)
 			return

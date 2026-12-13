@@ -250,7 +250,7 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 		if err := os.WriteFile(second, []byte("%PDF"), 0o600); err != nil {
 			return "", err
 		}
-		_, token, _, err := submitManualDuplex(context.Background(), client, name, id, first, second, "原稿.pdf", "", 1, true, 2)
+		_, token, _, err := submitManualDuplex(context.Background(), client, name, id, first, second, "原稿.pdf", "", 2)
 		return token, err
 	}
 	type submission struct {
