@@ -719,24 +719,7 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 		}
 	}
 
-	parts := make([]string, 0, len(selectors))
-	extracted := make(map[string]string)
-	for _, selector := range selectors {
-		partPath, exists := extracted[selector]
-		if !exists {
-			partPath = filepath.Join(workDir, fmt.Sprintf("part-%04d.pdf", len(extracted)))
-			if err := pdfapi.TrimFile(context.Background(), sourcePath, partPath, []string{selector}, nil); err != nil {
-				return err
-			}
-			extracted[selector] = partPath
-		}
-		parts = append(parts, partPath)
-	}
-
-	if err := pdfapi.MergeCreateFile(context.Background(), parts, outPath, false, nil); err != nil {
-		return err
-	}
-	return nil
+	return pdfapi.CollectFile(context.Background(), sourcePath, outPath, selectors, nil)
 }
 
 func ApplyCollateCopies(sourcePath string, copies int) (string, error) {
